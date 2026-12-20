@@ -1,5 +1,6 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 import time
 import traceback
 
@@ -11,6 +12,8 @@ from moments.library import Catalog
 from moments.window import Window
 from moments.dialogs import ArchiveDialog,TimeDialog,SourceDialog
 from moments.viewer import Viewer
+from moments import previews
+from moments.timeline import cached_preview
 from moments import viewer as viewer_module
 from moments.inspector import RecycleDialog
 from moments.recycle import inspect_removal
@@ -79,7 +82,8 @@ def run(app):
             d.reject()
             viewer=Viewer(win,win.grid.data,0,catalog)
             viewer.show()
-            wait(lambda:bool(viewer.picture.scene().items()))
+            wait(lambda:viewer.full_quality)
+            assert viewer.picture.scene().items()[0].pixmap().width()==480
             assert viewer.info.isVisible()
             shot(viewer,"viewer")
             viewer.info_button.click()
@@ -127,6 +131,49 @@ def run(app):
             wheel(viewer.video,120)
             assert viewer.index==0
             viewer.reject()
+            # Delay one real image past the next decode. Neither completing late
+            # nor prefetching may change the active pixels or the zoom level.
+            photos=[it for it in win.grid.data if it.kind=="photo" and not it.duplicates][:4]
+            for it in photos:
+                assert cached_preview(win.grid.folder,it.main)
+            original_decode=previews.decode_photo
+            started,release=Event(),Event()
+            def slow_decode(f):
+                if f.id==photos[0].id:
+                    started.set()
+                    release.wait(8)
+                return original_decode(f)
+            previews.decode_photo=slow_decode
+            try:
+                viewer=Viewer(win,photos,0,catalog)
+                viewer.show()
+                wait(started.is_set)
+                assert viewer.stack.currentWidget()==viewer.picture and not viewer.full_quality
+                v=viewer.picture.viewport()
+                wheel(v,-120)
+                assert viewer.index==1 and viewer.stack.currentWidget()==viewer.picture
+                wheel(v,120,Qt.ControlModifier)
+                wait(lambda:viewer.full_quality)
+                assert viewer.picture.level==1
+                expected=original_decode(photos[1].main).pixel(12,12)
+                def color():
+                    return viewer.picture.scene().items()[0].pixmap().toImage().pixel(12,12)
+                assert color()==expected
+                release.set()
+                wait(lambda:not viewer.photos.jobs)
+                assert color()==expected
+                wheel(v,120)
+                assert viewer.index==0 and viewer.full_quality and viewer.picture.level==0
+                assert color()==original_decode(photos[0].main).pixel(12,12)!=expected
+                for _ in range(3):
+                    wheel(v,-120)
+                wait(lambda:viewer.full_quality)
+                assert viewer.index==3 and color()==original_decode(photos[3].main).pixel(12,12)
+                assert viewer.photos.used<=viewer.photos.limit
+            finally:
+                release.set()
+                previews.decode_photo=original_decode
+                viewer.reject()
             duplicate=next(it for it in win.items if it.duplicates)
             viewer=Viewer(win,[duplicate],0,catalog)
             viewer.show()

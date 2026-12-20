@@ -15,9 +15,11 @@ uv pip install --python .win\Scripts\python.exe -r requirements.txt
 .\build.ps1
 ~~~
 
-当前版本为 0.2.1。构建结果位于 release/Moments-0.2.1，同时生成不含个人数据的 Moments-0.2.1-win-x64.zip。使用独立 CPython 运行库与 Windows 启动器，避免每次启动解压大型媒体组件。构建需要标准 CPython 3.12 的 pythonw.exe、DLLs、Lib 和系统 .NET Framework 的 csc.exe。程序不启动本地服务。
+当前版本为 0.2.2。构建结果位于 release/Moments-0.2.2，同时生成不含个人数据的 Moments-0.2.2-win-x64.zip。使用独立 CPython 运行库与 Windows 启动器，避免每次启动解压大型媒体组件。构建需要标准 CPython 3.12 的 pythonw.exe、DLLs、Lib 和系统 .NET Framework 的 csc.exe。程序不启动本地服务。
 
 查看器中滚轮上下翻页，Ctrl + 滚轮缩放，右侧详情区域独立滚动。主界面使用浅蓝配色与微软雅黑 UI。
+
+0.2.2 在翻页时优先显示可用的缩略图，随后用后台解码的大图替换。查看器会沿翻页方向预读相邻照片，已解码图像的缓存上限为 8 张和 160 MiB，关闭查看器后释放。缓存上限不含解码所需的临时内存和当前显示的图像。
 
 ## 测试与数据
 

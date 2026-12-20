@@ -1,18 +1,19 @@
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from time import monotonic
 
 from PySide6.QtCore import Qt,QTimer,QUrl,Signal,QEvent
-from PySide6.QtGui import QPainter,QPixmap,QColor
+from PySide6.QtGui import QPainter,QPixmap,QColor,QImage
 from PySide6.QtMultimedia import QMediaPlayer,QAudioOutput
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (QDialog,QStackedWidget,QGraphicsView,QGraphicsScene,QSlider,
-                               QApplication,QPushButton,QSizePolicy,QMessageBox,QWidget)
+                               QApplication,QPushButton,QSizePolicy,QMessageBox,QGraphicsPixmapItem)
 
 from . import media
 from .style import layout,panel,button,label,icon
 from .inspector import Inspector,RecycleDialog
 from .recycle import inspect_removal,execute_removal
+from .previews import PhotoLoader
+from .timeline import cache_name
 
 
 class ZoomView(QGraphicsView):
@@ -28,11 +29,26 @@ class ZoomView(QGraphicsView):
         self.setBackgroundBrush(QColor("#101a2d"))
         self.level=0
 
-    def load(self,pixmap):
-        self.scene().clear()
-        self.scene().addPixmap(pixmap)
-        self.setSceneRect(self.scene().itemsBoundingRect())
+    def load(self,pixmap,refine=False):
+        old=self.sceneRect()
+        level=self.level if refine else 0
+        if level:
+            center=self.mapToScene(self.viewport().rect().center())
+        items=self.scene().items()
+        if items:
+            items[0].setPixmap(pixmap)
+        else:
+            obj=self.scene().addPixmap(pixmap)
+            obj.setShapeMode(QGraphicsPixmapItem.BoundingRectShape)
+        self.setSceneRect(0,0,pixmap.width(),pixmap.height())
+        pan=self.pan
         self.fit()
+        if level and not old.isEmpty():
+            self.zoom(level)
+            self.centerOn(center.x()*pixmap.width()/old.width(),center.y()*pixmap.height()/old.height())
+            self.pan=pan
+            if self.pan is not None:
+                self.viewport().setCursor(Qt.ClosedHandCursor)
 
     def fit(self):
         self.level=0
@@ -108,11 +124,17 @@ class Viewer(QDialog):
             QSlider::groove:horizontal{background:#455f83}
             QSlider::sub-page:horizontal{background:#88b9ff}
         """)
-        self.pool=ThreadPoolExecutor(1)
-        self.task=None
-        self.timer=QTimer(self)
-        self.timer.setInterval(45)
-        self.timer.timeout.connect(self.loaded)
+        self.photos=PhotoLoader(self)
+        self.photos.ready.connect(self.loaded)
+        self.direction=1
+        self.last_move=0
+        self.full_quality=False
+        self.decode_timer=QTimer(self)
+        self.decode_timer.setSingleShot(True)
+        self.decode_timer.timeout.connect(self.decode_current)
+        self.ahead=QTimer(self)
+        self.ahead.setSingleShot(True)
+        self.ahead.timeout.connect(self.prefetch)
         self.holding=None
         self.wheel_delta=0
         self.wheel_mode=None
@@ -199,7 +221,8 @@ class Viewer(QDialog):
         for w in self.findChildren(QSlider):
             w.setFocusPolicy(Qt.NoFocus)
         self.load()
-        QApplication.instance().installEventFilter(self)
+        for obj in (self,self.stack,self.picture.viewport(),self.video,self.message):
+            obj.installEventFilter(self)
 
     @property
     def current(self):
@@ -207,6 +230,8 @@ class Viewer(QDialog):
 
     def show_info(self):
         show=self.info.isHidden()
+        if show:
+            self.info.display(self.current)
         self.info.setVisible(show)
         self.info_button.setChecked(show)
         self.info_button.setToolTip("隐藏详情" if show else "显示详情")
@@ -261,19 +286,55 @@ class Viewer(QDialog):
 
     def move_by(self,step):
         if len(self.items)>1:
+            now=monotonic()
+            rapid=now-self.last_move<.18
+            self.last_move=now
+            self.direction=1 if step>0 else -1
             self.index=(self.index+step)%len(self.items)
-            self.load()
+            self.load(rapid)
 
-    def load(self):
+    def thumbnail(self,f):
+        grid=getattr(self.parent(),"grid",None)
+        image=grid.cache.get(f.key) if grid else None
+        if image is None or image.isNull():
+            image=QImage(str(self.catalog.folder/"thumbnails"/cache_name(f)))
+        return image if not image.isNull() else None
+
+    def decode_current(self):
+        self.photos.request(self.current.main)
+
+    def prefetch(self):
+        if self.closing or len(self.items)<2 or self.photos.jobs:
+            return
+        f=self.items[(self.index+self.direction)%len(self.items)].main
+        if f.available and f.kind=="photo" and 0<f.width*f.height<=16_000_000 and f.size<=32*1024**2:
+            self.photos.request(f)
+
+    def load(self,rapid=False):
         self.end_hold()
-        self.timer.stop()
-        if self.task:
-            self.task.cancel()
-        self.task=None
-        self.player.stop()
-        self.player.setSource(QUrl())
+        self.decode_timer.stop()
+        self.ahead.stop()
+        if not self.player.source().isEmpty():
+            self.player.stop()
+            self.player.setSource(QUrl())
         item=self.current
         f=item.main
+        photo=f.kind=="photo" and f.available
+        image=self.photos.select(f if photo else None)
+        self.full_quality=image is not None
+        if photo and not self.full_quality:
+            image=self.thumbnail(f)
+            if rapid:
+                self.decode_timer.start(75)
+            else:
+                self.decode_current()
+        if image is not None:
+            self.picture.load(QPixmap.fromImage(image))
+        else:
+            self.picture.scene().clear()
+        self.show_photo()
+        if self.full_quality:
+            self.ahead.start(100)
         self.title.setText(Path(f.path).name)
         self.title.setToolTip(f.path)
         self.counter.setText(f"{self.index+1} / {len(self.items)}    ")
@@ -282,18 +343,14 @@ class Viewer(QDialog):
         self.live.setVisible(item.kind=="live")
         self.live.setEnabled(item.parts[-1].available)
         self.show_fav()
-        self.info.display(item)
+        if not self.info.isHidden():
+            self.info.display(item)
         self.caption.setText((item.stamp or "日期待确认")[:19])
-        self.picture.scene().clear()
-        self.show_photo()
         if not f.available:
             self.show_message("文件缺失" if f.missing else "来源离线")
         elif item.kind=="video":
             self.start_movie()
-        elif f.available and f.kind=="photo":
-            self.task=self.pool.submit(media.preview,f.path,5600)
-            self.timer.start()
-        else:
+        elif not photo:
             self.show_message("关联附件")
 
     def show_message(self,text):
@@ -309,20 +366,18 @@ class Viewer(QDialog):
         else:
             self.show_message("正在载入…" if self.current.main.available else "静图暂不可用")
 
-    def loaded(self):
-        if not self.task or not self.task.done():
+    def loaded(self,image,error):
+        self.decode_timer.stop()
+        if image is None:
+            self.picture.scene().clear()
+            if self.stack.currentWidget()!=self.video:
+                self.show_message(f"无法预览此照片\n{error}")
             return
-        self.timer.stop()
-        try:
-            pix=QPixmap()
-            if not pix.loadFromData(self.task.result()):
-                raise ValueError("图像无法解码")
-            self.picture.load(pix)
-            if self.stack.currentWidget()!=self.video:
-                self.stack.setCurrentWidget(self.picture)
-        except Exception as exc:
-            if self.stack.currentWidget()!=self.video:
-                self.show_message(f"无法预览此照片\n{exc}")
+        self.full_quality=True
+        self.picture.load(QPixmap.fromImage(image),refine=bool(self.picture.scene().items()))
+        if self.stack.currentWidget()!=self.video:
+            self.stack.setCurrentWidget(self.picture)
+        self.ahead.start(100)
 
     def start_movie(self):
         f=self.current.parts[-1]
@@ -406,11 +461,13 @@ class Viewer(QDialog):
 
     def eventFilter(self,obj,event):
         t=event.type()
-        if t==QEvent.Wheel and isinstance(obj,QWidget) and (obj is self.stack or self.stack.isAncestorOf(obj)):
+        if t==QEvent.Wheel and obj in (self.stack,self.picture.viewport(),self.video,self.message):
             self.wheel_media(event)
             event.accept()
             return True
         if t==QEvent.MouseButtonRelease and event.button()==Qt.LeftButton:
+            if self.press_timer.isActive():
+                QApplication.instance().removeEventFilter(self)
             self.press_timer.stop()
             if self.holding=="mouse":
                 self.end_hold()
@@ -421,14 +478,18 @@ class Viewer(QDialog):
         elif t==QEvent.MouseMove and self.press_timer.isActive():
             if (event.globalPosition()-self.press_at).manhattanLength()>=QApplication.startDragDistance():
                 self.press_timer.stop()
+                QApplication.instance().removeEventFilter(self)
         elif (t==QEvent.MouseButtonPress and obj is self.picture.viewport() and
               event.button()==Qt.LeftButton and self.current.kind=="live" and
               self.current.available and self.picture.itemAt(event.position().toPoint())):
             self.press_at=event.globalPosition()
             self.press_timer.start(300)
+            # Capture release outside the picture only for the pending gesture.
+            QApplication.instance().installEventFilter(self)
         return False
 
     def long_press(self):
+        QApplication.instance().removeEventFilter(self)
         if not self.holding and self.stack.currentWidget()==self.picture:
             self.picture.end_pan()
             self.holding="mouse"
@@ -437,6 +498,8 @@ class Viewer(QDialog):
             self.start_movie()
 
     def end_hold(self):
+        if self.press_timer.isActive():
+            QApplication.instance().removeEventFilter(self)
         self.press_timer.stop()
         self.picture.end_pan()
         if self.holding:
@@ -451,7 +514,7 @@ class Viewer(QDialog):
             if e.isAutoRepeat():
                 return
             if self.current.kind=="live" and self.live.isEnabled() and not self.holding:
-                self.press_timer.stop()
+                self.end_hold()
                 self.holding="key"
                 self.start_movie()
             elif self.current.kind=="video":
@@ -473,10 +536,10 @@ class Viewer(QDialog):
 
     def done(self,result):
         self.closing=True
-        QApplication.instance().removeEventFilter(self)
         self.end_hold()
-        self.timer.stop()
-        self.pool.shutdown(wait=False,cancel_futures=True)
+        self.decode_timer.stop()
+        self.ahead.stop()
+        self.photos.close()
         self.player.stop()
         self.player.setSource(QUrl())
         super().done(result)

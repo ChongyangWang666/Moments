@@ -39,7 +39,7 @@ def tiny_icon(name):
 class Inspector(QScrollArea):
     def __init__(self,catalog,remove):
         super().__init__()
-        self.catalog=catalog
+        self.labels=catalog.labels()
         with catalog.db() as db:
             self.archives={row[0] for row in db.execute("SELECT id FROM sources WHERE archive=1")}
         self.remove=remove
@@ -140,7 +140,8 @@ class Inspector(QScrollArea):
             self.value("原时间",f.taken[:19])
         if item.issue:
             self.col.addWidget(label(item.issue,"attention"))
-        names=[name for lid,_,name in self.catalog.labels() if lid in item.labels]
+        assigned=item.labels
+        names=[name for lid,_,name in self.labels if lid in assigned]
         if names:
             self.value("分类"," · ".join(names))
         if f.model or f.camera:
