@@ -1,0 +1,447 @@
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from PySide6.QtCore import Qt,QTimer,QUrl,Signal,QEvent
+from PySide6.QtGui import QPainter,QPixmap,QColor
+from PySide6.QtMultimedia import QMediaPlayer,QAudioOutput
+from PySide6.QtMultimediaWidgets import QVideoWidget
+from PySide6.QtWidgets import (QDialog,QStackedWidget,QGraphicsView,QGraphicsScene,QSlider,
+                               QApplication,QPushButton,QSizePolicy,QMessageBox)
+
+from . import media
+from .style import layout,panel,button,label,icon
+from .inspector import Inspector,RecycleDialog
+from .recycle import inspect_removal,execute_removal
+
+
+class ZoomView(QGraphicsView):
+    def __init__(self):
+        super().__init__()
+        self.setScene(QGraphicsScene(self))
+        self.setRenderHint(QPainter.SmoothPixmapTransform)
+        self.pan=None
+        self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setBackgroundBrush(QColor("#11171c"))
+        self.level=0
+
+    def load(self,pixmap):
+        self.scene().clear()
+        self.scene().addPixmap(pixmap)
+        self.setSceneRect(self.scene().itemsBoundingRect())
+        self.fit()
+
+    def fit(self):
+        self.level=0
+        self.pan=None
+        self.viewport().unsetCursor()
+        self.resetTransform()
+        self.fitInView(self.sceneRect(),Qt.KeepAspectRatio)
+
+    def zoom(self,step):
+        if self.level+step<=0:
+            self.fit()
+        elif self.level+step<=12:
+            self.level+=step
+            self.scale(1.3**step,1.3**step)
+            self.viewport().setCursor(Qt.OpenHandCursor)
+
+    def mousePressEvent(self,event):
+        if self.level and event.button()==Qt.LeftButton:
+            self.pan=event.position().toPoint()
+            self.viewport().setCursor(Qt.ClosedHandCursor)
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+    def mouseMoveEvent(self,event):
+        if self.pan is not None and event.buttons() & Qt.LeftButton:
+            here=event.position().toPoint()
+            delta=here-self.pan
+            self.pan=here
+            for bar,amount in ((self.horizontalScrollBar(),delta.x()),(self.verticalScrollBar(),delta.y())):
+                bar.setValue(bar.value()-amount)
+        else:
+            super().mouseMoveEvent(event)
+
+    def end_pan(self):
+        if self.pan is not None:
+            self.pan=None
+            self.viewport().setCursor(Qt.OpenHandCursor)
+
+    def mouseReleaseEvent(self,event):
+        self.end_pan()
+        super().mouseReleaseEvent(event)
+
+    def wheelEvent(self,e):
+        self.zoom(1 if e.angleDelta().y()>0 else -1)
+
+    def mouseDoubleClickEvent(self,e):
+        self.fit() if self.level else self.zoom(3)
+
+    def resizeEvent(self,e):
+        super().resizeEvent(e)
+        if not self.level:
+            self.fit()
+
+
+class Viewer(QDialog):
+    changed=Signal()
+
+    def __init__(self,parent,items,index,catalog):
+        super().__init__(parent)
+        self.items,self.index,self.catalog=list(items),index,catalog
+        self.modified=False
+        self.setWindowTitle("查看照片和视频")
+        self.resize(max(850,parent.width()-32),max(560,parent.height()-32))
+        self.setMinimumSize(760,500)
+        self.setStyleSheet("""
+            QDialog,QStackedWidget,QGraphicsView,QVideoWidget{background:#11171c;border:none}
+            QLabel{color:#edf3f5}
+            QPushButton{background:transparent;color:#f5fbff;border:none;border-radius:7px;padding:8px}
+            QPushButton:hover{background:#384950}
+            QPushButton:checked{background:#28514f}
+            QLabel#quiet{color:#9eafb9;font-size:12px}
+            QLabel#name{font-weight:600}
+            QMessageBox{background:#20272e}
+            QSlider::handle:horizontal{background:#e7f8f6}
+            QSlider::groove:horizontal{background:#47545e}
+            QSlider::sub-page:horizontal{background:#60bfb4}
+        """)
+        self.pool=ThreadPoolExecutor(1)
+        self.task=None
+        self.timer=QTimer(self)
+        self.timer.setInterval(45)
+        self.timer.timeout.connect(self.loaded)
+        self.holding=None
+        self.press_timer=QTimer(self)
+        self.press_timer.setSingleShot(True)
+        self.press_timer.timeout.connect(self.long_press)
+        self.closing=False
+        self.player=QMediaPlayer(self)
+        self.audio=QAudioOutput(self)
+        self.audio.setVolume(.55)
+        self.player.setAudioOutput(self.audio)
+        self.player.errorOccurred.connect(self.failed)
+        self.player.mediaStatusChanged.connect(self.status)
+        self.player.playbackStateChanged.connect(self.play_state)
+        self.player.positionChanged.connect(self.position)
+        self.player.durationChanged.connect(self.duration)
+        split=layout(self,space=0)
+        outer=layout(vertical=True,space=8,margins=(12,10,12,10))
+        split.addLayout(outer,1)
+        top=layout(space=5)
+        top.addWidget(button("",self.reject,"back","dark","返回图库 · Esc"))
+        self.title=label("","name")
+        self.title.setMinimumWidth(40)
+        self.title.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
+        top.addWidget(self.title,1)
+        self.counter=label("","quiet")
+        top.addWidget(self.counter)
+        self.favorite=button("",self.toggle_fav,tip="收藏或取消收藏 · F")
+        top.addWidget(self.favorite)
+        self.live=button("实况",self.toggle_live,"live","dark","长按照片或按住空格播放，松开返回静图")
+        top.addWidget(self.live)
+        self.info_button=button("",self.show_info,"info","dark","隐藏详情")
+        self.info_button.setCheckable(True)
+        self.info_button.setChecked(True)
+        top.addWidget(self.info_button)
+        top.addWidget(button("",self.full,"full","dark","切换全屏 · F11"))
+        outer.addLayout(top)
+        body=layout(space=2)
+        self.previous=button("",lambda:self.move_by(-1),"left","dark","上一项 · ←")
+        body.addWidget(self.previous)
+        self.stack=QStackedWidget()
+        self.picture=ZoomView()
+        self.video=QVideoWidget()
+        self.video.setMinimumSize(1,1)
+        self.video.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Ignored)
+        self.player.setVideoOutput(self.video)
+        self.message=label(wrap=True)
+        self.message.setAlignment(Qt.AlignCenter)
+        for w in (self.picture,self.video,self.message):
+            self.stack.addWidget(w)
+        body.addWidget(self.stack,1)
+        self.next=button("",lambda:self.move_by(1),"right","dark","下一项 · →")
+        body.addWidget(self.next)
+        self.info=Inspector(catalog,self.remove_files)
+        split.addWidget(self.info)
+        outer.addLayout(body,1)
+        self.photo_controls,bar=panel()
+        self.caption=label("","quiet")
+        self.caption.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
+        bar.addWidget(self.caption,1)
+        for text,glyph,action in [("缩小","minus",lambda:self.picture.zoom(-1)),("适合窗口","fit",self.picture.fit),("放大","plus",lambda:self.picture.zoom(1))]:
+            bar.addWidget(button("",action,glyph,"dark",text))
+        outer.addWidget(self.photo_controls)
+        self.video_controls,bar=panel()
+        self.play=button("",self.toggle_video,"play","dark","播放或暂停")
+        bar.addWidget(self.play)
+        self.time=label("00:00 / 00:00")
+        self.scrub=QSlider(Qt.Horizontal)
+        self.scrub.sliderMoved.connect(self.player.setPosition)
+        self.scrub.sliderReleased.connect(lambda:self.player.setPosition(self.scrub.value()))
+        bar.addWidget(self.scrub,1)
+        bar.addWidget(self.time)
+        bar.addWidget(label("音量"))
+        volume=QSlider(Qt.Horizontal)
+        volume.setRange(0,100)
+        volume.setValue(55)
+        volume.valueChanged.connect(lambda n:self.audio.setVolume(n/100))
+        volume.setFixedWidth(88)
+        bar.addWidget(volume)
+        outer.addWidget(self.video_controls)
+        for w in self.findChildren(QPushButton):
+            w.setFocusPolicy(Qt.NoFocus)
+        for w in self.findChildren(QSlider):
+            w.setFocusPolicy(Qt.NoFocus)
+        self.load()
+        QApplication.instance().installEventFilter(self)
+
+    @property
+    def current(self):
+        return self.items[self.index]
+
+    def show_info(self):
+        show=self.info.isHidden()
+        self.info.setVisible(show)
+        self.info_button.setChecked(show)
+        self.info_button.setToolTip("隐藏详情" if show else "显示详情")
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        self.info.setFixedWidth(min(410,max(282,round(self.width()*.265))))
+
+    def toggle_fav(self):
+        self.catalog.annotate([self.current],on=not self.current.favorite)
+        self.changed.emit()
+        self.show_fav()
+
+    def show_fav(self):
+        value=self.current.favorite
+        self.favorite.setIcon(icon("heart","#ff829f" if value else "white",value))
+
+    def full(self):
+        self.showNormal() if self.isFullScreen() else self.showFullScreen()
+
+    def remove_files(self,targets):
+        if self.parent().job or self.parent().loading:
+            QMessageBox.information(self,"暂时无法删除","图库正在刷新，请稍后重试。")
+            return
+        try:
+            request=inspect_removal(self.catalog,self.current,targets)
+            self.player.pause()
+            confirm=RecycleDialog(self,request)
+            accepted=confirm.exec()
+            confirm.deleteLater()
+            if not accepted:
+                return
+            self.player.stop()
+            self.player.setSource(QUrl())
+            replacement,failure=execute_removal(self.catalog,request)
+        except (ValueError,OSError) as exc:
+            QMessageBox.warning(self,"未能回收文件",str(exc))
+            self.load()
+            return
+        self.modified=True
+        if failure:
+            QMessageBox.warning(self,"仅回收了部分文件",failure)
+        if replacement:
+            self.items[self.index]=replacement
+        else:
+            self.items.pop(self.index)
+            if not self.items:
+                self.reject()
+                return
+            self.index=min(self.index,len(self.items)-1)
+        self.load()
+
+    def move_by(self,step):
+        if len(self.items)>1:
+            self.index=(self.index+step)%len(self.items)
+            self.load()
+
+    def load(self):
+        self.end_hold()
+        self.timer.stop()
+        if self.task:
+            self.task.cancel()
+        self.task=None
+        self.player.stop()
+        self.player.setSource(QUrl())
+        item=self.current
+        f=item.main
+        self.title.setText(Path(f.path).name)
+        self.title.setToolTip(f.path)
+        self.counter.setText(f"{self.index+1} / {len(self.items)}    ")
+        for w in (self.counter,self.previous,self.next):
+            w.setVisible(len(self.items)>1)
+        self.live.setVisible(item.kind=="live")
+        self.live.setEnabled(item.parts[-1].available)
+        self.show_fav()
+        self.info.display(item)
+        self.caption.setText((item.stamp or "日期待确认")[:19])
+        self.picture.scene().clear()
+        self.show_photo()
+        if not f.available:
+            self.show_message("文件缺失" if f.missing else "来源离线")
+        elif item.kind=="video":
+            self.start_movie()
+        elif f.available and f.kind=="photo":
+            self.task=self.pool.submit(media.preview,f.path,5600)
+            self.timer.start()
+        else:
+            self.show_message("关联附件")
+
+    def show_message(self,text):
+        self.message.setText(text)
+        self.stack.setCurrentWidget(self.message)
+
+    def show_photo(self):
+        self.video_controls.hide()
+        self.photo_controls.setVisible(True)
+        self.live.setText(" 实况")
+        if self.picture.scene().items():
+            self.stack.setCurrentWidget(self.picture)
+        else:
+            self.show_message("正在载入…" if self.current.main.available else "静图暂不可用")
+
+    def loaded(self):
+        if not self.task or not self.task.done():
+            return
+        self.timer.stop()
+        try:
+            pix=QPixmap()
+            if not pix.loadFromData(self.task.result()):
+                raise ValueError("图像无法解码")
+            self.picture.load(pix)
+            if self.stack.currentWidget()!=self.video:
+                self.stack.setCurrentWidget(self.picture)
+        except Exception as exc:
+            if self.stack.currentWidget()!=self.video:
+                self.show_message(f"无法预览此照片\n{exc}")
+
+    def start_movie(self):
+        f=self.current.parts[-1]
+        try:
+            f.verify()
+        except OSError as exc:
+            self.show_message(f"视频不可用，请重新扫描来源\n{exc}")
+            return
+        self.live.setText(" 返回静图")
+        self.stack.setCurrentWidget(self.video)
+        self.photo_controls.hide()
+        self.video_controls.show()
+        url=QUrl.fromLocalFile(f.path)
+        if self.player.source()!=url:
+            self.player.setSource(url)
+        else:
+            self.player.setPosition(0)
+        self.player.play()
+
+    def toggle_live(self):
+        if self.stack.currentWidget()==self.video:
+            self.player.stop()
+            self.show_photo()
+        else:
+            self.start_movie()
+
+    def toggle_video(self):
+        if self.player.isPlaying():
+            self.player.pause()
+        else:
+            self.player.play()
+
+    def failed(self,_code,reason):
+        if not self.closing and self.player.source().isValid():
+            self.show_message("无法播放这段视频\n"+reason)
+
+    def play_state(self,*args):
+        self.play.setIcon(icon("pause" if self.player.isPlaying() else "play","white"))
+
+    def status(self,status):
+        if status==QMediaPlayer.MediaStatus.EndOfMedia and self.items and self.current.kind=="live":
+            self.show_photo()
+
+    def duration(self,d):
+        self.scrub.setRange(0,max(0,d))
+        self.position(self.player.position())
+
+    def position(self,t):
+        if not self.scrub.isSliderDown():
+            self.scrub.setValue(t)
+        self.time.setText(media.elapsed(t//1000)+" / "+media.elapsed(self.player.duration()//1000))
+
+    def eventFilter(self,obj,event):
+        t=event.type()
+        if t==QEvent.MouseButtonRelease and event.button()==Qt.LeftButton:
+            self.press_timer.stop()
+            if self.holding=="mouse":
+                self.end_hold()
+                return True
+        elif t==QEvent.WindowDeactivate and obj is self:
+            self.end_hold()
+        elif t==QEvent.MouseMove and self.press_timer.isActive():
+            if (event.globalPosition()-self.press_at).manhattanLength()>=QApplication.startDragDistance():
+                self.press_timer.stop()
+        elif (t==QEvent.MouseButtonPress and obj is self.picture.viewport() and
+              event.button()==Qt.LeftButton and self.current.kind=="live" and
+              self.current.available and self.picture.itemAt(event.position().toPoint())):
+            self.press_at=event.globalPosition()
+            self.press_timer.start(300)
+        return False
+
+    def long_press(self):
+        if not self.holding and self.stack.currentWidget()==self.picture:
+            self.picture.end_pan()
+            self.holding="mouse"
+            if QApplication.platformName()!="offscreen":
+                self.grabMouse()
+            self.start_movie()
+
+    def end_hold(self):
+        self.press_timer.stop()
+        self.picture.end_pan()
+        if self.holding:
+            self.holding=None
+            if self.mouseGrabber() is self:
+                self.releaseMouse()
+            self.player.stop()
+            self.show_photo()
+
+    def keyPressEvent(self,e):
+        if e.key()==Qt.Key_Space:
+            if e.isAutoRepeat():
+                return
+            if self.current.kind=="live" and self.live.isEnabled() and not self.holding:
+                self.press_timer.stop()
+                self.holding="key"
+                self.start_movie()
+            elif self.current.kind=="video":
+                self.toggle_video()
+        elif e.key() in (Qt.Key_Left,Qt.Key_Right):
+            self.move_by(1 if e.key()==Qt.Key_Right else -1)
+        elif e.key()==Qt.Key_F11:
+            self.full()
+        elif e.key()==Qt.Key_F:
+            self.toggle_fav()
+        elif e.key()==Qt.Key_Escape and self.isFullScreen():
+            self.showNormal()
+        else:
+            super().keyPressEvent(e)
+
+    def keyReleaseEvent(self,e):
+        if e.key()==Qt.Key_Space and self.holding=="key" and not e.isAutoRepeat():
+            self.end_hold()
+
+    def done(self,result):
+        self.closing=True
+        QApplication.instance().removeEventFilter(self)
+        self.end_hold()
+        self.timer.stop()
+        self.pool.shutdown(wait=False,cancel_futures=True)
+        self.player.stop()
+        self.player.setSource(QUrl())
+        super().done(result)

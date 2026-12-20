@@ -1,0 +1,7 @@
+PySide6-Essentials==6.12.1
+PySide6-Addons==6.12.1
+shiboken6==6.12.1
+Pillow==13.0.0
+pillow-heif==1.9.0
+av==19.1.0
+pefile==2024.8.26

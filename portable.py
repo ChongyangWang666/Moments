@@ -1,0 +1,81 @@
+"""Build a folder with an isolated CPython runtime and a small Windows launcher."""
+import os
+import shutil
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+import pefile
+from moments import VERSION
+
+release=Path("release")/f"Moments-{VERSION}"
+out=release/"_internal"
+out.mkdir(parents=True,exist_ok=True)
+base=Path(sys.base_prefix)
+site=Path(sys.prefix)/"Lib/site-packages"
+qt=site/"PySide6"
+
+def copy(src,dest):
+    src,dest=Path(src),Path(dest)
+    dest.parent.mkdir(parents=True,exist_ok=True)
+    if dest.exists() and src.stat().st_mtime_ns==dest.stat().st_mtime_ns:
+        return
+    shutil.copy2(src,dest)
+
+def tree(src,dest):
+    for f in src.rglob("*"):
+        if f.is_file() and "__pycache__" not in f.parts and f.suffix not in [".pyi",".pyc",".h",".pxd",".lib"]:
+            copy(f,dest/f.relative_to(src))
+
+for f in ("pythonw.exe","python312.dll","python3.dll","vcruntime140.dll","vcruntime140_1.dll","LICENSE.txt"):
+    copy(base/f,out/f)
+for ext in ["*.dll","*.pyd"]:
+    for f in (base/"DLLs").glob(ext):
+        if not f.name.startswith(("tcl","tk","_tkinter","_test")):
+            copy(f,out/f.name)
+with zipfile.ZipFile(out/"python312.zip","w",compression=zipfile.ZIP_DEFLATED) as z:
+    for f in (base/"Lib").rglob("*.py"):
+        k=f.relative_to(base/"Lib")
+        if k.parts[0] not in {"site-packages","idlelib","test","tkinter","ensurepip","turtledemo","venv"}:
+            z.write(f,str(k))
+(out/"python312._pth").write_text("python312.zip\n.\n",encoding="ascii")
+for pkg in ["av","av.libs","pillow_heif","PIL","shiboken6"]:
+    tree(site/pkg,out/pkg)
+for s in ("*.dll","_pillow_heif*.pyd"):
+    for f in site.glob(s):
+        copy(f,out/f.name)
+for p in site.glob("*.dist-info"):
+    if p.name.lower().startswith(("pillow","av-","pyside","shiboken")):
+        tree(p,out/p.name)
+for f in qt.glob("*.py"):
+    copy(f,out/"PySide6"/f.name)
+for f in qt.glob("*.dll"):
+    if not f.name.startswith("Qt6"):
+        copy(f,out/"PySide6"/f.name)
+needed=[qt/(x+".pyd") for x in ("QtCore","QtGui","QtWidgets","QtNetwork","QtMultimedia","QtMultimediaWidgets","QtSvg","QtTest")]
+for sub in ("platforms","multimedia","styles","imageformats","iconengines","tls"):
+    needed.extend((qt/"plugins"/sub).glob("*.dll"))
+seen=set()
+while needed:
+    f=needed.pop()
+    if f in seen:
+        continue
+    seen.add(f)
+    copy(f,out/"PySide6"/f.relative_to(qt))
+    with pefile.PE(str(f),fast_load=True) as pe:
+        pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_IMPORT"]])
+        for lib in getattr(pe,"DIRECTORY_ENTRY_IMPORT",[]):
+            p=qt/lib.dll.decode()
+            if p.exists() and p.name.lower().startswith("qt6"):
+                needed.append(p)
+for f in (qt/"translations").glob("qt*_zh_CN.qm"):
+    copy(f,out/"PySide6"/"translations"/f.name)
+for f in ("main.py","tests/smoke.py","tests/sample.py","tests/__init__.py"):
+    copy(f,out/f)
+tree(Path("moments"),out/"moments")
+copy("试用说明.txt",release/"试用说明.txt")
+compiler=Path(os.environ["WINDIR"])/"Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+subprocess.run([str(compiler),"/nologo","/target:winexe","/platform:x64","/codepage:65001",
+                "/win32icon:build/app.ico","/out:"+str(release/"Moments.exe"),"launcher.cs"],check=True)
+print("Ready:",release)
