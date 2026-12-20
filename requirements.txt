@@ -5,3 +5,4 @@ Pillow==13.0.0
 pillow-heif==1.9.0
 av==19.1.0
 pefile==2024.8.26
+geotool-cn==3.1.1

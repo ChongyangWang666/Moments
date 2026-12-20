@@ -283,6 +283,22 @@ def run(app):
             settings_dlg.accept()
             settings_dlg.deleteLater()
             assert style.CURRENT_THEME=="sky"
+            # Verify offline GPS reverse geocoding renders address in inspector and supports search.
+            gps_item=next(it for it in win.items if it.kind=="photo" and not it.duplicates)
+            gps_item.main.gps="30.24305, 120.14893"
+            viewer=Viewer(win,[gps_item],0,catalog,win.settings)
+            viewer.show()
+            wait(lambda:bool(viewer.picture.scene().items()))
+            shot(viewer,"viewer-gps")
+            texts=[w.text() for w in viewer.info.widget().findChildren(type(viewer.title))]
+            assert any("杭州市" in t and "西湖区" in t for t in texts),texts
+            viewer.reject()
+            win.search.setText("西湖")
+            win.filter()
+            assert [it.id for it in win.grid.data]==[gps_item.id]
+            win.search.clear()
+            win.filter()
+            gps_item.main.gps=""
             win.scan()
             wait(lambda:not win.job and not win.loading)
             dest=root/"out"

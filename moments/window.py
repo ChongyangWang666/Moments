@@ -6,7 +6,7 @@ from PySide6.QtGui import QAction,QKeySequence,QShortcut
 from PySide6.QtWidgets import (QMainWindow,QWidget,QScrollArea,QStackedWidget,QApplication,
     QLineEdit,QSlider,QMenu,QFileDialog,QInputDialog,QMessageBox,QProgressBar,QSizePolicy,QDialog)
 
-from . import VERSION,style
+from . import VERSION,geocoder,style
 from .style import layout,panel,button,label,line,BrandMark,icon,WelcomeArt,FilterBox
 from .timeline import Timeline
 from .dialogs import (Task,SourceDialog,TimeDialog,ArchiveDialog,progress,confirm,warn,reveal)
@@ -83,7 +83,7 @@ class Window(QMainWindow):
         self.heading.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
         top.addWidget(self.heading,1)
         self.search=QLineEdit()
-        self.search.setPlaceholderText("搜索文件名、标签或日期")
+        self.search.setPlaceholderText("搜索文件名、地点、标签或日期")
         self.search_action=self.search.addAction(icon("search"),QLineEdit.LeadingPosition)
         self.search.setClearButtonEnabled(True)
         self.search.setMaximumWidth(270)
@@ -285,7 +285,11 @@ class Window(QMainWindow):
             if isinstance(self.tab,int) and self.tab not in it.labels:
                 return False
             if term and term not in it.stamp and not tagmatches.intersection(it.labels):
-                return term in it.issue or any(term in f.path.casefold() or term in f.model.casefold() for f in it.files)
+                return term in it.issue or any(
+                    term in f.path.casefold()
+                    or term in f.model.casefold()
+                    or (f.gps and term in geocoder.lookup(f.gps).casefold())
+                    for f in it.files)
             return True
         by_import=self.sort.currentIndex()==2
         rows=[it for it in self.items if include(it)]

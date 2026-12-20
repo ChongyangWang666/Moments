@@ -12,5 +12,6 @@ release/
 /data/
 /.moments-*/
 *.sqlite3
+!moments/data/world_cities.sqlite3
 *.sqlite3-*
 *.sqlite3.*

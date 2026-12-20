@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QScrollArea,QWidget,QSizePolicy,QDialog,QLabel,
                                QFrame,QPushButton,QTextEdit)
 from PySide6.QtGui import QTextOption
 
-from . import media,style
+from . import geocoder,media,style
 from .style import label,layout,panel,button,icon
 from .dialogs import reveal
 from .recycle import local_pairs
@@ -157,9 +157,16 @@ class Inspector(QScrollArea):
         if item.parts[-1].duration:
             self.value("时长",media.elapsed(item.parts[-1].duration))
         self.value("大小",media.human_size(sum(p.size for p in item.parts)),"每个组件只计算一份")
-        if f.gps:
+        gps=f.gps or item.parts[-1].gps
+        if gps:
             self.section("拍摄地点","pin")
-            self.value("GPS",f.gps)
+            place=geocoder.lookup(gps)
+            coords=geocoder.format_coords(gps)
+            if place:
+                self.value("地点",place,f"{place}\n坐标：{coords}")
+                self.value("坐标",coords)
+            else:
+                self.value("GPS",coords)
         if f.error:
             err=label("文件信息读取不完整","attention")
             err.setToolTip(f.error)

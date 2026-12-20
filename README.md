@@ -23,6 +23,8 @@ uv pip install --python .win\Scripts\python.exe -r requirements.txt
 
 0.2.3 优化了实况与视频播放衔接（先显示静图或视频首帧，待首帧解码就绪后再切入播放，避免黑屏闪烁；视频播放结束后回到首帧并重置进度；避免播放中途瞬态无效帧导致画面定格），在查看器中支持按 Delete 弹出回收站确认框（Enter 确认，Esc 取消，实况同目录成对删除），新增“设置”窗口（6 套浅/深色配色即时切换、硬件/软件视频解码切换及查看器偏好，保存于 data/settings.json），并将本地构建改为原地更新 release/Moments 以长期复用旁边的 data 图库。
 
+详情页“拍摄地点”与搜索框默认支持完全离线的逆地理编码（moments/geocoder.py），保留原始经纬度作为辅助显示。中国省/市/区县边界由 GeoToolCN（MIT，边界数据源自阿里云 DataV.GeoAtlas / 高德开放平台，仅限学习交流使用）提供；台湾市县与海外城市回退使用 GeoNames cities15000 子集（moments/data/world_cities.sqlite3，CC-BY 4.0，鸣谢 https://www.geonames.org/）。
+
 ## 测试与数据
 
 自动测试采用程序生成的 HEIC、JPEG、H.264 和 HEVC 样本，使用独立的临时数据库。自检使用 Qt 离屏模式，若工作目录已有 .trial 目录，会将测试界面截图写入其中。退出码为零表示测试成功。
