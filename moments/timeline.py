@@ -10,7 +10,7 @@ from PySide6.QtGui import QImage,QPainter,QPainterPath,QColor,QPen,QLinearGradie
 from PySide6.QtWidgets import QAbstractScrollArea,QFrame,QToolTip
 
 from . import media
-from .style import TEAL,MUTED,INK,font,icon
+from .style import ACCENT,MUTED,INK,CANVAS,font,icon
 
 
 def cache_name(f):
@@ -74,7 +74,7 @@ class Timeline(QAbstractScrollArea):
         self.timer.timeout.connect(self.collect)
         self.icons={n:icon(n,"white",n in ("heart","play")) for n in ("heart","play","check","live","copy")}
         self.outline=icon("heart","white")
-        self.placeholder=icon("photo","#93a6af")
+        self.placeholder=icon("photo","#8da7c7")
         self.target=-1
 
     def close_pool(self):
@@ -191,7 +191,7 @@ class Timeline(QAbstractScrollArea):
 
     def paintEvent(self,event):
         p=QPainter(self.viewport())
-        p.fillRect(self.viewport().rect(),QColor("white"))
+        p.fillRect(self.viewport().rect(),QColor(CANVAS))
         p.setRenderHints(QPainter.Antialiasing|QPainter.SmoothPixmapTransform)
         offset=self.verticalScrollBar().value()
         if not self.rows:
@@ -213,7 +213,7 @@ class Timeline(QAbstractScrollArea):
                 p.setFont(font(12))
                 p.setPen(QColor(MUTED))
                 p.drawText(x,y+27,f"{n:,} 项")
-                p.setPen(QColor(TEAL))
+                p.setPen(QColor(ACCENT))
                 p.drawText(self.viewport().width()-61,y+27,"选择本组")
                 continue
             for col in range(n):
@@ -234,7 +234,7 @@ class Timeline(QAbstractScrollArea):
         p.setClipPath(path)
         image=self.request(f) if f.kind!="extra" else QImage()
         if image is None or image.isNull():
-            p.fillRect(rect,QColor("#eef2f4"))
+            p.fillRect(rect,QColor("#e7f2ff"))
             self.placeholder.paint(p,QRect(x+w//2-18,y+h//2-22,36,36))
             p.setPen(QColor(MUTED))
             p.setFont(font(11))
@@ -247,7 +247,7 @@ class Timeline(QAbstractScrollArea):
             s=max(w/iw,h/ih)
             p.drawImage(QRectF(rect),image,QRectF((iw-w/s)/2,(ih-h/s)/2,w/s,h/s))
         if on:
-            p.fillRect(rect,QColor(0,88,80,40))
+            p.fillRect(rect,QColor(40,95,187,40))
         grad=QLinearGradient(0,y,0,y+h)
         grad.setColorAt(0,QColor(4,19,28,112 if item.kind=="live" or item.favorite or hover else 12))
         grad.setColorAt(.35,QColor(0,0,0,0))
@@ -257,7 +257,7 @@ class Timeline(QAbstractScrollArea):
         p.setPen(Qt.white)
         p.setFont(font(12,True))
         if on or hover or self.selected:
-            p.setBrush(QColor(TEAL) if on else QColor(10,20,25,65))
+            p.setBrush(QColor(ACCENT) if on else QColor(10,20,25,65))
             p.setPen(QPen(QColor("white"),1.4))
             p.drawEllipse(QRect(x+8,y+8,19,19))
             if on:
@@ -289,7 +289,7 @@ class Timeline(QAbstractScrollArea):
                 p.drawText(x+w-9-p.fontMetrics().horizontalAdvance(name),y+h-11,name)
         p.restore()
         if on:
-            p.setPen(QPen(QColor(TEAL),2))
+            p.setPen(QPen(QColor(ACCENT),2))
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(rect.adjusted(-2,-2,2,2),9,9)
 

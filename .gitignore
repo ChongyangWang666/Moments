@@ -9,3 +9,8 @@ release/
 .trial/
 .wheels/
 .win/
+/data/
+/.moments-*/
+*.sqlite3
+*.sqlite3-*
+*.sqlite3.*

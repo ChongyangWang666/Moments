@@ -15,7 +15,9 @@ uv pip install --python .win\Scripts\python.exe -r requirements.txt
 .\build.ps1
 ~~~
 
-当前版本为 0.2.0。构建结果位于 release/Moments-0.2.0。分发到另一台电脑需要保留整个目录。使用独立 CPython 运行库与 Windows 启动器，避免每次启动解压大型媒体组件。构建需要标准 CPython 3.12 的 pythonw.exe、DLLs、Lib 和系统 .NET Framework 的 csc.exe。程序不启动本地服务。
+当前版本为 0.2.1。构建结果位于 release/Moments-0.2.1，同时生成不含个人数据的 Moments-0.2.1-win-x64.zip。使用独立 CPython 运行库与 Windows 启动器，避免每次启动解压大型媒体组件。构建需要标准 CPython 3.12 的 pythonw.exe、DLLs、Lib 和系统 .NET Framework 的 csc.exe。程序不启动本地服务。
+
+查看器中滚轮上下翻页，Ctrl + 滚轮缩放，右侧详情区域独立滚动。主界面使用浅蓝配色与微软雅黑 UI。
 
 ## 测试与数据
 
@@ -23,6 +25,8 @@ uv pip install --python .win\Scripts\python.exe -r requirements.txt
 
 数据库由 moments/library.py 管理，媒体解析由 moments/media.py 处理。moments/archive.py 的 prepare 阶段只读，execute 阶段按文件校验后才完成命名。失败时保留已核对的目标文件。实况配对依赖苹果照片 MakerNote 与 QuickTime 元数据，缺少标识时由用户判断。
 
-图库沿用本机数据库。0.2.0 会补充所需字段并在启动时后台刷新。外部删除全部副本会进入“缺失文件”，离线磁盘单独标记。通过 moments/recycle.py 发起的删除需要逐个位置确认，使用系统回收站，失败不会改为永久删除。测试通过在隔离目录内改名模拟回收和恢复。
+便携版将数据库、缩略图、归档记录及设置写入 Moments.exe 同级的 data 目录。首次启动时由 moments/storage.py 处理旧版 %LOCALAPPDATA%\MomentsPhoto 的迁移。同盘移动后复核，跨盘复制校验并保留原目录。已有便携图库优先使用。源码运行使用项目根目录的 data，测试使用临时目录，两者均不会接管已安装的图库。
+
+迁移便携版时，退出程序后连同 data 一起复制整个文件夹。原片独立保存，盘符或路径变化后在“管理来源”中重新定位。外部删除全部副本会进入“缺失文件”，离线磁盘单独标记。通过 moments/recycle.py 发起的删除需要逐个位置确认，使用系统回收站，失败不会改为永久删除。测试通过在隔离目录内改名模拟回收和恢复。
 
 未启用持续监听，运行期间接入硬盘或从回收站恢复文件后按 F5。归档校验后自动关联整个目标文件夹。断电后可重新预览和核对，无法在文件字节中间续传。未接入 iCloud 在线图库。

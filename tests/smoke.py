@@ -3,8 +3,8 @@ from tempfile import TemporaryDirectory
 import time
 import traceback
 
-from PySide6.QtGui import QFontDatabase
-from PySide6.QtCore import Qt,QPoint,QTimer
+from PySide6.QtGui import QFontDatabase,QWheelEvent
+from PySide6.QtCore import Qt,QPoint,QTimer,QPointF,QRect
 from PySide6.QtWidgets import QPushButton
 from PySide6.QtTest import QTest
 from moments.library import Catalog
@@ -32,6 +32,13 @@ def run(app):
         if Path(".trial").is_dir():
             app.processEvents()
             widget.grab().save(".trial/"+name+".png")
+            if name=="timeline" and widget.devicePixelRatioF()>1:
+                widget.grab(QRect(0,0,740,118)).save(".trial/header-hidpi.png")
+    def wheel(widget,units,modifiers=Qt.NoModifier):
+        center=widget.rect().center()
+        event=QWheelEvent(QPointF(center),QPointF(widget.mapToGlobal(center)),
+                          QPoint(),QPoint(0,units),Qt.NoButton,modifiers,Qt.NoScrollPhase,False)
+        app.sendEvent(widget,event)
     try:
         with TemporaryDirectory() as td:
             root=Path(td)
@@ -43,6 +50,7 @@ def run(app):
             wait(lambda: not win.job and not win.loading and len(win.grid.cache)>=6)
             assert len(win.items)==15
             shot(win,"timeline")
+            assert win.heading.font().family()==win.sort.font().family()==win.group.font().family()
             item=win.grid.data[0]
             assert item.kind=="live"
             opened=[]
@@ -82,6 +90,12 @@ def run(app):
             shot(dialog,"confirm")
             dialog.reject()
             v=viewer.picture.viewport()
+            wheel(v,120,Qt.ControlModifier)
+            assert viewer.index==0 and viewer.picture.level==1
+            wheel(v,-120,Qt.ControlModifier)
+            assert viewer.picture.level==0
+            wheel(viewer.info.viewport(),-120)
+            assert viewer.index==0
             viewer.picture.zoom(3)
             before=viewer.picture.horizontalScrollBar().value()
             QTest.mousePress(v,Qt.LeftButton)
@@ -92,14 +106,26 @@ def run(app):
             viewer.picture.fit()
             QTest.mousePress(v,Qt.LeftButton)
             wait(lambda:viewer.holding=="mouse" and viewer.stack.currentWidget()==viewer.video)
+            wheel(viewer.video,-120)
+            assert viewer.index==0
             QTest.mouseRelease(viewer.video,Qt.LeftButton)
             assert viewer.stack.currentWidget()==viewer.picture
             QTest.keyPress(viewer,Qt.Key_Space)
             wait(lambda:viewer.video.videoSink().videoFrame().isValid() and viewer.player.position()>100)
             QTest.keyRelease(viewer,Qt.Key_Space)
             assert viewer.stack.currentWidget()==viewer.picture
-            viewer.move_by(1)
+            wheel(v,-60)
+            assert viewer.index==0
+            wheel(v,-60)
+            assert viewer.index==1
             wait(lambda:viewer.video.videoSink().videoFrame().isValid() and viewer.player.position()>100)
+            wheel(viewer.video,-120)
+            assert viewer.index==2
+            wait(lambda:viewer.stack.currentWidget()==viewer.picture)
+            wheel(v,120)
+            assert viewer.index==1
+            wheel(viewer.video,120)
+            assert viewer.index==0
             viewer.reject()
             duplicate=next(it for it in win.items if it.duplicates)
             viewer=Viewer(win,[duplicate],0,catalog)

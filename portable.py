@@ -78,4 +78,10 @@ copy("试用说明.txt",release/"试用说明.txt")
 compiler=Path(os.environ["WINDIR"])/"Microsoft.NET/Framework64/v4.0.30319/csc.exe"
 subprocess.run([str(compiler),"/nologo","/target:winexe","/platform:x64","/codepage:65001",
                 "/win32icon:build/app.ico","/out:"+str(release/"Moments.exe"),"launcher.cs"],check=True)
+# Only publish program files. A local build can already have a personal data/ folder.
+package=release.with_name(release.name+"-win-x64.zip")
+with zipfile.ZipFile(package,"w",zipfile.ZIP_DEFLATED,compresslevel=1) as z:
+    for f in [release/"Moments.exe",release/"试用说明.txt",*out.rglob("*")]:
+        if f.is_file() and "__pycache__" not in f.parts and f.suffix!=".pyc":
+            z.write(f,f.relative_to(release.parent))
 print("Ready:",release)

@@ -32,7 +32,7 @@ class Elided(QLabel):
 
 def tiny_icon(name):
     x=label()
-    x.setPixmap(icon(name,"#95aaaF").pixmap(16,16))
+    x.setPixmap(icon(name,"#9bbce7").pixmap(16,16))
     return x
 
 
@@ -48,20 +48,20 @@ class Inspector(QScrollArea):
         self.setFocusPolicy(Qt.NoFocus)
         self.setObjectName("inspector")
         self.setStyleSheet("""
-          QScrollArea#inspector,QWidget#sheet {background:#1c2228;border:none}
-          QScrollBar:vertical {background:#1c2228;width:8px}
-          QScrollBar::handle:vertical {background:#44505b}
+          QScrollArea#inspector,QWidget#sheet {background:#1b2940;border:none}
+          QScrollBar:vertical {background:#1b2940;width:8px}
+          QScrollBar::handle:vertical {background:#3e5b80}
           QLabel {font-size:13px;color:#edf1f3}
-          QLabel#hero {font-size:19px;font-weight:600}
-          QLabel#sub {color:#afbdc6;font-size:12px}
-          QLabel#datum {color:#98aab4;font-size:12px}
-          QLabel#section {color:#e6efef;font-size:14px;font-weight:600}
-          QLabel#state {color:#7cd8c6;font-size:12px}
+          QLabel#hero {font-size:19px;font-weight:bold}
+          QLabel#sub {color:#b6c8e3;font-size:12px}
+          QLabel#datum {color:#a8bfdf;font-size:12px}
+          QLabel#section {color:#e6efef;font-size:14px;font-weight:bold}
+          QLabel#state {color:#91c6ff;font-size:12px}
           QLabel#attention {color:#ffca8d;font-size:12px}
-          QFrame#rule {background:#323a42}
-          QFrame#place {background:#252e36;border-radius:8px}
+          QFrame#rule {background:#314665}
+          QFrame#place {background:#263b59;border-radius:8px}
           QPushButton#mini,QPushButton#trash {padding:4px;border:0;background:transparent;border-radius:5px}
-          QPushButton#mini:hover {background:#3b4852}
+          QPushButton#mini:hover {background:#405d81}
           QPushButton#trash:hover {background:#633942}
           QPushButton#groupTrash {background:transparent;color:#efb3ad;border:none;font-size:12px;padding:3px 7px}
           QPushButton#groupTrash:hover {background:#59383d}
@@ -103,7 +103,7 @@ class Inspector(QScrollArea):
             row.addWidget(label("归档","state"))
         if f.available:
             open_btn=button("",lambda:reveal(Path(f.path).parent),role="mini",tip="打开所在目录\n"+f.path)
-            open_btn.setIcon(icon("folder","#bcceD8"))
+            open_btn.setIcon(icon("folder","#c4d8f8"))
             row.addWidget(open_btn)
             if f.kind!="extra":
                 delete=button("",lambda:self.remove([f]),role="trash",tip="移入回收站\n"+f.path)
@@ -199,10 +199,10 @@ class RecycleDialog(QDialog):
         self.setWindowTitle("确认删除")
         self.setFixedWidth(510)
         self.setStyleSheet("""
-            QDialog{background:#20272e}
+            QDialog{background:#1d2b45}
             QLabel{color:#e9eff3;font-size:14px}
-            QLabel#danger{color:#ffb5ac;font-size:17px;font-weight:600}
-            QLabel#caption{font-size:17px;font-weight:600}
+            QLabel#danger{color:#ffb5ac;font-size:17px;font-weight:bold}
+            QLabel#caption{font-size:17px;font-weight:bold}
             QTextEdit#path{font-size:13px;background:#151b21;color:#cfdae1;border-radius:7px;padding:7px}
             QPushButton#remove {background:#a73f40;color:white;padding:8px 15px;border:1px solid #c3696a}
             QPushButton#remove:hover {background:#bd4c4e}

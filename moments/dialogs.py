@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QDialog,QProgressBar,QFileDialog,QLineEdit,QPushB
 
 from . import media,archive
 from .library import Control,Stopped
-from .style import label,button,panel,layout,line,TEAL,MUTED
+from .style import label,button,panel,layout,line,ACCENT,MUTED
 
 
 def reveal(folder):
@@ -273,7 +273,7 @@ class ArchiveRows(QAbstractTableModel):
         if role==Qt.ToolTipRole:
             return "\n".join(str(c.source.path)+" → "+str(c.dest) for c in entry.copies) or entry.item.main.path+"\n"+entry.reason
         if role==Qt.ForegroundRole and index.column()==0:
-            return QColor("#935718" if entry.reason or entry.partial else TEAL)
+            return QColor("#935718" if entry.reason or entry.partial else ACCENT)
         if role!=Qt.DisplayRole:
             return None
         c=index.column()
@@ -300,7 +300,7 @@ class ArchiveDialog(QDialog):
         title=layout()
         title.addWidget(label("按年月归档","title"))
         title.addStretch()
-        title.addWidget(label(f"{scope}  ·  {len(items):,} 项","teal"))
+        title.addWidget(label(f"{scope}  ·  {len(items):,} 项","accent"))
         col.addLayout(title)
         target=layout()
         self.dest=QLineEdit(last_path)

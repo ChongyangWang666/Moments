@@ -1,12 +1,13 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from time import monotonic
 
 from PySide6.QtCore import Qt,QTimer,QUrl,Signal,QEvent
 from PySide6.QtGui import QPainter,QPixmap,QColor
 from PySide6.QtMultimedia import QMediaPlayer,QAudioOutput
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (QDialog,QStackedWidget,QGraphicsView,QGraphicsScene,QSlider,
-                               QApplication,QPushButton,QSizePolicy,QMessageBox)
+                               QApplication,QPushButton,QSizePolicy,QMessageBox,QWidget)
 
 from . import media
 from .style import layout,panel,button,label,icon
@@ -24,7 +25,7 @@ class ZoomView(QGraphicsView):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setFocusPolicy(Qt.NoFocus)
-        self.setBackgroundBrush(QColor("#11171c"))
+        self.setBackgroundBrush(QColor("#101a2d"))
         self.level=0
 
     def load(self,pixmap):
@@ -75,9 +76,6 @@ class ZoomView(QGraphicsView):
         self.end_pan()
         super().mouseReleaseEvent(event)
 
-    def wheelEvent(self,e):
-        self.zoom(1 if e.angleDelta().y()>0 else -1)
-
     def mouseDoubleClickEvent(self,e):
         self.fit() if self.level else self.zoom(3)
 
@@ -98,17 +96,17 @@ class Viewer(QDialog):
         self.resize(max(850,parent.width()-32),max(560,parent.height()-32))
         self.setMinimumSize(760,500)
         self.setStyleSheet("""
-            QDialog,QStackedWidget,QGraphicsView,QVideoWidget{background:#11171c;border:none}
+            QDialog,QStackedWidget,QGraphicsView,QVideoWidget{background:#101a2d;border:none}
             QLabel{color:#edf3f5}
             QPushButton{background:transparent;color:#f5fbff;border:none;border-radius:7px;padding:8px}
-            QPushButton:hover{background:#384950}
-            QPushButton:checked{background:#28514f}
-            QLabel#quiet{color:#9eafb9;font-size:12px}
-            QLabel#name{font-weight:600}
-            QMessageBox{background:#20272e}
+            QPushButton:hover{background:#314967}
+            QPushButton:checked{background:#2d568c}
+            QLabel#quiet{color:#adc0df;font-size:12px}
+            QLabel#name{font-weight:bold}
+            QMessageBox{background:#1d2b45}
             QSlider::handle:horizontal{background:#e7f8f6}
-            QSlider::groove:horizontal{background:#47545e}
-            QSlider::sub-page:horizontal{background:#60bfb4}
+            QSlider::groove:horizontal{background:#455f83}
+            QSlider::sub-page:horizontal{background:#88b9ff}
         """)
         self.pool=ThreadPoolExecutor(1)
         self.task=None
@@ -116,6 +114,9 @@ class Viewer(QDialog):
         self.timer.setInterval(45)
         self.timer.timeout.connect(self.loaded)
         self.holding=None
+        self.wheel_delta=0
+        self.wheel_mode=None
+        self.wheel_time=0
         self.press_timer=QTimer(self)
         self.press_timer.setSingleShot(True)
         self.press_timer.timeout.connect(self.long_press)
@@ -151,7 +152,7 @@ class Viewer(QDialog):
         top.addWidget(button("",self.full,"full","dark","切换全屏 · F11"))
         outer.addLayout(top)
         body=layout(space=2)
-        self.previous=button("",lambda:self.move_by(-1),"left","dark","上一项 · ←")
+        self.previous=button("",lambda:self.move_by(-1),"left","dark","上一项 · ← 或向上滚动")
         body.addWidget(self.previous)
         self.stack=QStackedWidget()
         self.picture=ZoomView()
@@ -164,7 +165,7 @@ class Viewer(QDialog):
         for w in (self.picture,self.video,self.message):
             self.stack.addWidget(w)
         body.addWidget(self.stack,1)
-        self.next=button("",lambda:self.move_by(1),"right","dark","下一项 · →")
+        self.next=button("",lambda:self.move_by(1),"right","dark","下一项 · → 或向下滚动")
         body.addWidget(self.next)
         self.info=Inspector(catalog,self.remove_files)
         split.addWidget(self.info)
@@ -174,7 +175,7 @@ class Viewer(QDialog):
         self.caption.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
         bar.addWidget(self.caption,1)
         for text,glyph,action in [("缩小","minus",lambda:self.picture.zoom(-1)),("适合窗口","fit",self.picture.fit),("放大","plus",lambda:self.picture.zoom(1))]:
-            bar.addWidget(button("",action,glyph,"dark",text))
+            bar.addWidget(button("",action,glyph,"dark",text+(" · Ctrl + 滚轮" if glyph!="fit" else "")))
         outer.addWidget(self.photo_controls)
         self.video_controls,bar=panel()
         self.play=button("",self.toggle_video,"play","dark","播放或暂停")
@@ -374,14 +375,48 @@ class Viewer(QDialog):
             self.scrub.setValue(t)
         self.time.setText(media.elapsed(t//1000)+" / "+media.elapsed(self.player.duration()//1000))
 
+    def wheel_media(self,event):
+        # Windows sends 120 units per notch. Accumulate smaller high-resolution
+        # deltas, keeping Ctrl zoom independent of item navigation.
+        zoom=bool(event.modifiers() & Qt.ControlModifier)
+        if (self.holding or self.press_timer.isActive() or self.picture.pan is not None
+                or event.buttons() or (zoom and self.stack.currentWidget()!=self.picture)):
+            return
+        delta=event.angleDelta().y()
+        pixels=not delta
+        if pixels:
+            delta=event.pixelDelta().y()
+        if not delta:
+            return
+        now=monotonic()
+        mode=(zoom,pixels)
+        if self.wheel_mode!=mode or now-self.wheel_time>.35 or self.wheel_delta*delta<0:
+            self.wheel_delta=0
+        self.wheel_time=now
+        self.wheel_mode=mode
+        self.wheel_delta+=delta
+        amount,remainder=divmod(abs(self.wheel_delta),80 if pixels else 120)
+        direction=1 if self.wheel_delta>0 else -1
+        self.wheel_delta=direction*remainder
+        if amount:
+            if zoom:
+                self.picture.zoom(direction*min(amount,3))
+            else:
+                self.move_by(-direction*amount)
+
     def eventFilter(self,obj,event):
         t=event.type()
+        if t==QEvent.Wheel and isinstance(obj,QWidget) and (obj is self.stack or self.stack.isAncestorOf(obj)):
+            self.wheel_media(event)
+            event.accept()
+            return True
         if t==QEvent.MouseButtonRelease and event.button()==Qt.LeftButton:
             self.press_timer.stop()
             if self.holding=="mouse":
                 self.end_hold()
                 return True
         elif t==QEvent.WindowDeactivate and obj is self:
+            self.wheel_delta=0
             self.end_hold()
         elif t==QEvent.MouseMove and self.press_timer.isActive():
             if (event.globalPosition()-self.press_at).manhattanLength()>=QApplication.startDragDistance():

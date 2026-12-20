@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (QMainWindow,QWidget,QScrollArea,QStackedWidget,
     QLineEdit,QSlider,QMenu,QFileDialog,QInputDialog,QMessageBox,QProgressBar,QSizePolicy,QDialog)
 
 from . import VERSION
-from .style import layout,panel,button,label,line,logo,icon,WelcomeArt,TEAL,FilterBox
+from .style import layout,panel,button,label,line,BrandMark,icon,WelcomeArt,ACCENT,MUTED,FilterBox
 from .timeline import Timeline
 from .dialogs import (Task,SourceDialog,TimeDialog,ArchiveDialog,progress,confirm,warn,reveal)
 from .viewer import Viewer
@@ -37,16 +37,13 @@ class Window(QMainWindow):
         side.setFixedWidth(192)
         root.addWidget(side)
         brand=layout(margins=(8,0,0,12))
-        mark=label()
-        mark.setPixmap(logo(36))
-        brand.addWidget(mark)
+        brand.addWidget(BrandMark())
         brand.addWidget(label("我的图库","brand"),1)
         left.addLayout(brand)
         scroll=QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         menu=QWidget()
-        menu.setStyleSheet("QWidget#leftMenu {background:#f4f7f8}")
         menu.setObjectName("leftMenu")
         scroll.setWidget(menu)
         left.addWidget(scroll,1)
@@ -123,7 +120,7 @@ class Window(QMainWindow):
         row.addWidget(zoom)
         body.addWidget(self.filters)
         self.actions,bar=panel("toolbar",False,5,(7,4,7,4))
-        self.selection=label("","teal")
+        self.selection=label("","accent")
         bar.addWidget(self.selection,1)
         self.fav_btn=button("收藏",self.favorite,"heart","flat")
         bar.addWidget(self.fav_btn)
@@ -231,7 +228,7 @@ class Window(QMainWindow):
     def mark_tab(self):
         for k,(b,name,glyph) in self.nav.items():
             b.setChecked(k==self.tab)
-            b.setIcon(icon(glyph,TEAL if k==self.tab else "#63747d"))
+            b.setIcon(icon(glyph,ACCENT if k==self.tab else MUTED))
         self.heading.setText(self.nav[self.tab][1])
         self.heading.setToolTip(self.heading.text())
 
@@ -629,7 +626,7 @@ class Window(QMainWindow):
     def show_help(self):
         QMessageBox.information(self,"使用帮助  ·  "+VERSION,
             "1   添加或拖入本地文件夹。iCloud 网页原片请先下载并解压。外接盘变动后按 F5 刷新。\n\n"
-            "2   双击打开。左右键翻页，滚轮缩放，长按照片或按住空格播放实况，F 收藏，F11 全屏，Esc 返回。\n\n"
+            "2   双击打开。滚轮或左右键翻页，Ctrl + 滚轮缩放，长按照片或按住空格播放实况，F 收藏，F11 全屏，Esc 返回。\n\n"
             "3   单击选中，Ctrl 多选，Shift 连选，Esc 清空。右键看详情、校时、管理实况。选中一张照片和一个视频可手动配对。\n\n"
             "4   按年月归档默认使用已选项目，未选择时使用当前筛选结果。预览后确认才复制。日期未知、实况缺件默认暂缓。\n\n"
             "5   归档目录会自动加入来源。详情中可逐份移入回收站。外部删除全部副本后，刷新可在“缺失文件”中查看。\n\n"

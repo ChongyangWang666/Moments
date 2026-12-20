@@ -5,9 +5,10 @@ from PySide6.QtWidgets import (QPushButton,QLabel,QHBoxLayout,QVBoxLayout,QWidge
                                QApplication,QSizePolicy)
 from PySide6.QtSvg import QSvgRenderer
 
-TEAL = "#08736b"
-MUTED = "#626f7b"
-INK = "#17262d"
+ACCENT = "#285fbb"
+MUTED = "#506989"
+INK = "#142e51"
+CANVAS = "#f9fcff"
 FONT = "Microsoft YaHei UI"
 PATHS = {
     "trash":"M3 6h18M9 6V3h6v3M5 6l1 14q0 1 1 1h10q1 0 1-1l1-14M10 10v7M14 10v7",
@@ -61,6 +62,21 @@ def icon(name, color=MUTED, fill=False):
 def logo(size=96):
     pix=QPixmap(size,size)
     pix.fill(Qt.transparent)
+    draw_logo(pix,size)
+    return pix
+
+
+class BrandMark(QWidget):
+    """Render at the screen's native scale, including after switching monitors."""
+    def __init__(self):
+        super().__init__()
+        self.setFixedSize(36,36)
+
+    def paintEvent(self,event):
+        draw_logo(self,self.width())
+
+
+def draw_logo(pix,size):
     p=QPainter(pix)
     p.setRenderHint(QPainter.Antialiasing)
     p.scale(size/40,size/40)
@@ -68,23 +84,24 @@ def logo(size=96):
     p.save()
     p.translate(24,17)
     p.rotate(10)
-    p.setBrush(QColor("#73c8b5"))
+    p.setBrush(QColor("#80befe"))
     p.drawRoundedRect(QRectF(-14,-14,28,28),6,6)
     p.restore()
-    p.setBrush(QColor(TEAL))
+    p.setBrush(QColor(ACCENT))
     p.drawRoundedRect(QRectF(2,9,31,29),7,7)
     p.setBrush(QColor("#ffda92"))
     p.drawEllipse(QPointF(24,17),3.1,3.1)
     p.setBrush(QColor("#f3faf6"))
     p.drawPolygon([QPointF(6,32),QPointF(14,19),QPointF(21,28),QPointF(25,24),QPointF(30,32)])
     p.end()
-    return pix
 
 
 def font(pixels,bold=False):
     f=QFont(FONT)
     f.setPixelSize(pixels)
-    f.setWeight(QFont.DemiBold if bold else QFont.Normal)
+    f.setWeight(QFont.Bold if bold else QFont.Normal)
+    f.setStyleStrategy(QFont.ForceOutline | QFont.PreferAntialias)
+    f.setHintingPreference(QFont.PreferVerticalHinting)
     return f
 
 
@@ -143,65 +160,66 @@ def panel(name="",vertical=False,space=8,margins=(0,0,0,0)):
 def line():
     w=QFrame()
     w.setFixedHeight(1)
-    w.setStyleSheet("background:#e3e8eb")
+    w.setStyleSheet("background:#ccdef6")
     return w
 
 
 def theme(app: QApplication):
     app.setStyle("Fusion")
-    app.setFont(font(14))
+    app.setFont(font(15))
     app.setStyleSheet("""
-    * {color:#1d2b31; font-family:'Microsoft YaHei UI'; font-size:14px; selection-color:white; selection-background-color:#08736b}
-    QMainWindow,QDialog,QMenu,QScrollArea,QTableWidget,QListWidget,QMessageBox{background:white}
-    QToolTip{background:#22343c;color:white;border:none;padding:6px}
+    * {color:#193557; selection-color:white; selection-background-color:#285fbb}
+    QMainWindow {background:#f9fcff}
+    QDialog,QMenu,QScrollArea,QTableWidget,QListWidget,QMessageBox{background:white}
+    QToolTip{background:#193757;color:white;border:none;padding:6px;font-size:13px}
     QLabel{background:transparent}
-    QLabel#title{font-size:23px;font-weight:600;color:#18282f}
-    QLabel#brand{font-size:19px;font-weight:600;color:#152c30}
-    QLabel#heading{font-size:16px;font-weight:600}
-    QLabel#muted{color:#60717b;font-size:13px}
-    QLabel#tiny{color:#62717b;font-size:12px}
-    QLabel#teal{color:#006a5e;font-weight:600}
+    QLabel#title{font-size:24px;font-weight:bold;color:#142e51}
+    QLabel#brand{font-size:20px;font-weight:bold;color:#142e51}
+    QLabel#heading{font-size:16px;font-weight:bold}
+    QLabel#muted{color:#506989;font-size:14px}
+    QLabel#tiny{color:#506989;font-size:13px}
+    QLabel#accent{color:#1e56ab;font-weight:bold}
     QLabel#note{color:#885115;background:#fff6e7;border-radius:8px;padding:9px;font-size:13px}
-    QFrame#side,QFrame#soft{background:#f4f7f8}
-    QFrame#side{border-right:1px solid #e5eaed}
+    QFrame#side,QFrame#soft,QWidget#leftMenu{background:#e9f3ff}
+    QFrame#side{border-right:1px solid #d6e7fb}
     QFrame#soft{border-radius:10px}
-    QFrame#toolbar{background:#edf7f5;border-radius:9px}
-    QFrame#status{background:#f7f9fa;border-top:1px solid #e5eaed}
-    QPushButton,QComboBox,QLineEdit,QDateTimeEdit,QSpinBox,QDoubleSpinBox{border:1px solid #d9e1e5;background:white;border-radius:7px;padding:7px 11px;min-height:19px}
-    QPushButton:hover,QComboBox:hover{background:#f2f6f6;border-color:#a3bcb9}
-    QPushButton:pressed{background:#d7eae7}
-    QPushButton:focus,QLineEdit:focus,QComboBox:focus,QDateTimeEdit:focus{border:1px solid #15867d}
-    QPushButton:disabled{color:#96a3ac;background:#f2f5f6;border-color:#e6ebed}
-    QPushButton#primary{color:white;background:#08736b;border-color:#08736b;font-weight:500;padding:7px 14px}
-    QPushButton#primary:hover{background:#005e57}
-    QPushButton#primary:disabled{background:#a1b9b6;border-color:#a1b9b6}
+    QFrame#toolbar{background:#e2efff;border-radius:9px}
+    QFrame#status{background:#eff6ff;border-top:1px solid #d6e7fb}
+    QPushButton,QComboBox,QLineEdit,QDateTimeEdit,QSpinBox,QDoubleSpinBox{border:1px solid #ccdef4;background:white;border-radius:8px;padding:7px 11px;min-height:21px}
+    QPushButton:hover,QComboBox:hover{background:#eef6ff;border-color:#91b9ea}
+    QPushButton:pressed{background:#d5e7ff}
+    QPushButton:focus,QLineEdit:focus,QComboBox:focus,QDateTimeEdit:focus{border:1px solid #3771ce}
+    QPushButton:disabled{color:#8196b2;background:#f0f6ff;border-color:#dce8f7}
+    QPushButton#primary{color:white;background:#285fbb;border-color:#285fbb;padding:7px 14px}
+    QPushButton#primary:hover{background:#194f9f}
+    QPushButton#primary:disabled{background:#d6e6fb;border-color:#d6e6fb;color:#587599}
     QPushButton#flat,QPushButton#nav{background:transparent;border:1px solid transparent}
-    QPushButton#flat{padding:5px 7px;color:#475860}
-    QPushButton#flat:hover,QPushButton#nav:hover{background:#e7edee}
+    QPushButton#flat{padding:5px 7px;color:#344f76;font-size:14px}
+    QPushButton#flat:hover,QPushButton#nav:hover{background:#dbeaff}
     QPushButton#nav{text-align:left;padding:8px 9px;border-radius:8px}
-    QPushButton#nav:checked{background:#dbefeb;color:#00695f;font-weight:600}
-    QPushButton#flat:checked{background:#dbeeea;color:#00695f}
-    QComboBox{padding-right:24px}
+    QPushButton#nav:checked{background:#c9e1ff;color:#174e9a;font-weight:bold}
+    QPushButton#flat:checked{background:#d3e6ff;color:#1b519d}
+    QComboBox{padding-right:22px;color:#193557;font-size:15px}
     QComboBox::drop-down{border:none;width:24px}
-    QComboBox QAbstractItemView{background:white;border:1px solid #d9e1e5;padding:4px}
+    QComboBox QAbstractItemView{background:white;border:1px solid #ccdef4;padding:4px}
     QCheckBox,QRadioButton{spacing:6px}
     QScrollArea{border:none;background:transparent}
     QScrollBar:vertical{width:10px;border:0;background:transparent}
-    QScrollBar::handle:vertical{background:#c6d1d6;border-radius:4px;min-height:36px;margin:1px}
-    QScrollBar::handle:vertical:hover{background:#92a8ae}
+    QScrollBar::handle:vertical{background:#c1d7f1;border-radius:4px;min-height:36px;margin:1px}
+    QScrollBar::handle:vertical:hover{background:#95b7df}
     QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0}
     QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical{background:none}
-    QProgressBar{border:none;background:#dfe8e8;max-height:5px;border-radius:2px}
-    QProgressBar::chunk{background:#078779;border-radius:2px}
-    QMenu{border:1px solid #d8e2e3;border-radius:7px;padding:5px}
+    QProgressBar{border:none;background:#e0edff;max-height:5px;border-radius:2px}
+    QProgressBar::chunk{background:#285fbb;border-radius:2px}
+    QMenu{border:1px solid #d6e7fb;border-radius:7px;padding:5px}
     QMenu::item{padding:8px 22px 8px 14px}
-    QMenu::item:selected{background:#e2f2ef;color:#075e56;border-radius:4px}
-    QMenu::separator{height:1px;background:#e2e7e9;margin:4px 8px}
-    QTableWidget,QTableView,QListWidget{border:1px solid #e3e8eb;border-radius:6px;background:white;gridline-color:#e7edef;alternate-background-color:#f7f9fa}
-    QHeaderView::section{background:#f3f6f7;color:#586a73;border:none;padding:7px;text-align:left;font-size:13px}
-    QSlider::groove:horizontal{background:#d5dfe0;border:0;height:4px;border-radius:2px}
-    QSlider::handle:horizontal{background:#08736b;width:14px;margin:-5px 0;border-radius:7px}
-    QSlider::sub-page:horizontal{background:#08736b;border-radius:2px}
+    QMenu::item:selected{background:#dfedff;color:#154990;border-radius:4px}
+    QMenu::separator{height:1px;background:#dbe8fa;margin:4px 8px}
+    QTableWidget,QTableView,QListWidget{border:1px solid #d6e7fb;border-radius:6px;background:white;gridline-color:#e4eeff;alternate-background-color:#f5f9ff}
+    QHeaderView::section{background:#e9f3ff;color:#36547c;border:none;padding:7px;text-align:left;font-size:13px}
+    QSlider::groove:horizontal{background:#d5e5f9;border:0;height:4px;border-radius:2px}
+    QSlider::handle:horizontal{background:#285fbb;width:14px;margin:-5px 0;border-radius:7px}
+    QSlider::sub-page:horizontal{background:#285fbb;border-radius:2px}
     """)
 
 
