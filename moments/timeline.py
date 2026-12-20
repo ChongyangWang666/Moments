@@ -9,8 +9,8 @@ from PySide6.QtCore import Qt,QTimer,Signal,QRect,QPoint,QRectF
 from PySide6.QtGui import QImage,QPainter,QPainterPath,QColor,QPen,QLinearGradient
 from PySide6.QtWidgets import QAbstractScrollArea,QFrame,QToolTip
 
-from . import media
-from .style import ACCENT,MUTED,INK,CANVAS,font,icon
+from . import media,style
+from .style import font,icon
 
 
 def cache_name(f):
@@ -74,8 +74,12 @@ class Timeline(QAbstractScrollArea):
         self.timer.timeout.connect(self.collect)
         self.icons={n:icon(n,"white",n in ("heart","play")) for n in ("heart","play","check","live","copy")}
         self.outline=icon("heart","white")
-        self.placeholder=icon("photo","#8da7c7")
+        self.placeholder=icon("photo",style.palette()["placeholder_icon"])
         self.target=-1
+
+    def refresh_theme(self):
+        self.placeholder=icon("photo",style.palette()["placeholder_icon"])
+        self.viewport().update()
 
     def close_pool(self):
         self.pool.shutdown(wait=False,cancel_futures=True)
@@ -191,12 +195,12 @@ class Timeline(QAbstractScrollArea):
 
     def paintEvent(self,event):
         p=QPainter(self.viewport())
-        p.fillRect(self.viewport().rect(),QColor(CANVAS))
+        p.fillRect(self.viewport().rect(),QColor(style.CANVAS))
         p.setRenderHints(QPainter.Antialiasing|QPainter.SmoothPixmapTransform)
         offset=self.verticalScrollBar().value()
         if not self.rows:
             p.setFont(font(15))
-            p.setPen(QColor(MUTED))
+            p.setPen(QColor(style.MUTED))
             p.drawText(self.viewport().rect(),Qt.AlignCenter,"这个范围内没有项目")
         first=max(0,bisect_right(self.offsets,offset)-1)
         for r in range(first,len(self.rows)):
@@ -205,15 +209,15 @@ class Timeline(QAbstractScrollArea):
                 break
             start,n,stamp,head=self.rows[r]
             if head:
-                p.setPen(QColor(INK))
+                p.setPen(QColor(style.INK))
                 p.setFont(font(16,True))
                 title=self.heading(stamp)
                 p.drawText(4,y+27,title)
                 x=4+p.fontMetrics().horizontalAdvance(title)+12
                 p.setFont(font(12))
-                p.setPen(QColor(MUTED))
+                p.setPen(QColor(style.MUTED))
                 p.drawText(x,y+27,f"{n:,} 项")
-                p.setPen(QColor(ACCENT))
+                p.setPen(QColor(style.palette()["accent_text"]))
                 p.drawText(self.viewport().width()-61,y+27,"选择本组")
                 continue
             for col in range(n):
@@ -234,9 +238,9 @@ class Timeline(QAbstractScrollArea):
         p.setClipPath(path)
         image=self.request(f) if f.kind!="extra" else QImage()
         if image is None or image.isNull():
-            p.fillRect(rect,QColor("#e7f2ff"))
+            p.fillRect(rect,QColor(style.palette()["placeholder_bg"]))
             self.placeholder.paint(p,QRect(x+w//2-18,y+h//2-22,36,36))
-            p.setPen(QColor(MUTED))
+            p.setPen(QColor(style.MUTED))
             p.setFont(font(11))
             txt=Path(f.path).suffix.lstrip(".").upper()
             if image is not None:
@@ -257,7 +261,7 @@ class Timeline(QAbstractScrollArea):
         p.setPen(Qt.white)
         p.setFont(font(12,True))
         if on or hover or self.selected:
-            p.setBrush(QColor(ACCENT) if on else QColor(10,20,25,65))
+            p.setBrush(QColor(style.ACCENT) if on else QColor(10,20,25,65))
             p.setPen(QPen(QColor("white"),1.4))
             p.drawEllipse(QRect(x+8,y+8,19,19))
             if on:
@@ -289,7 +293,7 @@ class Timeline(QAbstractScrollArea):
                 p.drawText(x+w-9-p.fontMetrics().horizontalAdvance(name),y+h-11,name)
         p.restore()
         if on:
-            p.setPen(QPen(QColor(ACCENT),2))
+            p.setPen(QPen(QColor(style.ACCENT),2))
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(rect.adjusted(-2,-2,2,2),9,9)
 

@@ -1,16 +1,172 @@
-"""Shared visual language and small original vector icons for the desktop app."""
+"""Shared visual language, theme palettes, and original vector icons."""
 from PySide6.QtCore import Qt, QRectF, QSize, QPointF
-from PySide6.QtGui import QPixmap, QPainter, QColor, QIcon, QFont, QLinearGradient, QPainterPath
+from PySide6.QtGui import QPixmap, QPainter, QColor, QIcon, QFont, QLinearGradient, QPainterPath, QPalette
 from PySide6.QtWidgets import (QPushButton,QLabel,QHBoxLayout,QVBoxLayout,QWidget,QFrame,QComboBox,
                                QApplication,QSizePolicy)
 from PySide6.QtSvg import QSvgRenderer
 
-ACCENT = "#285fbb"
-MUTED = "#506989"
-INK = "#142e51"
-CANVAS = "#f9fcff"
+THEMES = {
+    "sky": dict(
+        name="晴空浅蓝", desc="默认 · 清爽通透", dark=False,
+        accent="#285fbb", accent_hover="#194f9f", accent_soft="#c9e1ff", accent_text="#1e56ab",
+        nav_active_fg="#174e9a", flat_active_bg="#d3e6ff", flat_active_fg="#1b519d",
+        canvas="#f9fcff", surface="#ffffff", side="#e9f3ff", toolbar="#e2efff", status="#eff6ff",
+        border="#d6e7fb", input_border="#ccdef4", border_strong="#91b9ea", focus_border="#3771ce",
+        hover="#eef6ff", nav_hover="#dbeaff", pressed="#d5e7ff", menu_selected="#dfedff", menu_selected_fg="#154990",
+        ink="#142e51", text="#193557", flat_fg="#344f76", muted="#506989",
+        tooltip_bg="#193757", tooltip_fg="#ffffff",
+        note_bg="#fff6e7", note_fg="#885115",
+        scroll_handle="#c1d7f1", scroll_hover="#95b7df",
+        progress_bg="#e0edff", table_alt="#f5f9ff", table_grid="#e4eeff", header_fg="#36547c",
+        disabled_bg="#f0f6ff", disabled_fg="#8196b2", disabled_border="#dce8f7",
+        primary_disabled_bg="#d6e6fb", primary_disabled_fg="#587599",
+        groove_bg="#d5e5f9", placeholder_bg="#e7f2ff", placeholder_icon="#8da7c7",
+        logo_back="#80befe", logo_sun="#ffda92", logo_hill="#f3faf6",
+        viewer_bg="#101a2d", viewer_hover="#314967", viewer_checked="#2d568c",
+        viewer_text="#edf3f5", viewer_quiet="#adc0df", viewer_groove="#455f83",
+        viewer_sub="#88b9ff", viewer_handle="#e7f8f6",
+        inspector_bg="#1b2940", inspector_card="#263b59", inspector_rule="#314665",
+        inspector_text="#edf1f3", inspector_sub="#b6c8e3", inspector_datum="#a8bfdf",
+        inspector_section="#e6efef", inspector_state="#91c6ff", inspector_alert="#ffca8d",
+        inspector_mini_hover="#405d81", inspector_icon="#9bbce7", inspector_folder="#c4d8f8",
+        dialog_bg="#1d2b45", dialog_path_bg="#151b21", dialog_path_fg="#cfdae1",
+    ),
+    "paper": dict(
+        name="素纸米白", desc="温暖柔和 · 纸感护眼", dark=False,
+        accent="#8c5a2b", accent_hover="#70461f", accent_soft="#e9dbc8", accent_text="#7a4c21",
+        nav_active_fg="#633d19", flat_active_bg="#e5d5bf", flat_active_fg="#633d19",
+        canvas="#fcfaf6", surface="#fffdf9", side="#f2ece1", toolbar="#ece4d6", status="#f5f0e7",
+        border="#e1d6c5", input_border="#d8cbb8", border_strong="#bea486", focus_border="#9d6836",
+        hover="#f4ede2", nav_hover="#e7dccb", pressed="#dfd1bc", menu_selected="#ebe0cf", menu_selected_fg="#5e3a18",
+        ink="#2c2218", text="#382c20", flat_fg="#594838", muted="#6f6050",
+        tooltip_bg="#33281d", tooltip_fg="#fffcf7",
+        note_bg="#faeedc", note_fg="#7e4a12",
+        scroll_handle="#d5c6b1", scroll_hover="#b5a085",
+        progress_bg="#eae0d2", table_alt="#f7f2ea", table_grid="#ebe2d5", header_fg="#5b4938",
+        disabled_bg="#f3ede4", disabled_fg="#9c8d7c", disabled_border="#e3d9cb",
+        primary_disabled_bg="#e2d5c4", primary_disabled_fg="#8a755f",
+        groove_bg="#dfd3c2", placeholder_bg="#efe8dc", placeholder_icon="#b39f88",
+        logo_back="#d6b48a", logo_sun="#ffe19e", logo_hill="#fbf6ed",
+        viewer_bg="#181512", viewer_hover="#383028", viewer_checked="#6d4827",
+        viewer_text="#f4efe8", viewer_quiet="#c7b8a6", viewer_groove="#564a3e",
+        viewer_sub="#d8a878", viewer_handle="#f7efe4",
+        inspector_bg="#231e19", inspector_card="#302922", inspector_rule="#3f362d",
+        inspector_text="#f2ece4", inspector_sub="#cbbda9", inspector_datum="#bba994",
+        inspector_section="#f4ede4", inspector_state="#dfb07e", inspector_alert="#ffcb8f",
+        inspector_mini_hover="#4b4036", inspector_icon="#cdb090", inspector_folder="#e4cfb6",
+        dialog_bg="#27211c", dialog_path_bg="#181410", dialog_path_fg="#ded3c5",
+    ),
+    "sage": dict(
+        name="青岚薄荷", desc="自然安静 · 低饱和绿", dark=False,
+        accent="#2c6e58", accent_hover="#205443", accent_soft="#cfe5dc", accent_text="#215946",
+        nav_active_fg="#1b4d3c", flat_active_bg="#c6dfd5", flat_active_fg="#1b4d3c",
+        canvas="#f7fbf9", surface="#ffffff", side="#e7f1ec", toolbar="#dfece5", status="#eef5f1",
+        border="#cfe0d7", input_border="#c4d9ce", border_strong="#8ab5a2", focus_border="#347d64",
+        hover="#e8f3ed", nav_hover="#d8e9e0", pressed="#c8dfd3", menu_selected="#d8ebe2", menu_selected_fg="#184b3a",
+        ink="#173329", text="#1e3c31", flat_fg="#38574b", muted="#527064",
+        tooltip_bg="#19342a", tooltip_fg="#f5fbf8",
+        note_bg="#fbf3e1", note_fg="#7e4f16",
+        scroll_handle="#b9d1c5", scroll_hover="#8db09f",
+        progress_bg="#dbeae2", table_alt="#f1f7f4", table_grid="#e0ece6", header_fg="#345649",
+        disabled_bg="#edf4f0", disabled_fg="#839c91", disabled_border="#d6e4dc",
+        primary_disabled_bg="#cfe0d7", primary_disabled_fg="#5a7b6d",
+        groove_bg="#cfe0d7", placeholder_bg="#e4efe9", placeholder_icon="#85a697",
+        logo_back="#7ec2a9", logo_sun="#ffe096", logo_hill="#f2faf6",
+        viewer_bg="#111a17", viewer_hover="#2a3f38", viewer_checked="#29604d",
+        viewer_text="#edf4f1", viewer_quiet="#a8c3b8", viewer_groove="#3e594f",
+        viewer_sub="#7dc9ae", viewer_handle="#e7f6f0",
+        inspector_bg="#192621", inspector_card="#243730", inspector_rule="#314a41",
+        inspector_text="#edf3f0", inspector_sub="#b2cabe", inspector_datum="#9fb9ae",
+        inspector_section="#e9f2ee", inspector_state="#82d0b4", inspector_alert="#ffcb8d",
+        inspector_mini_hover="#39564b", inspector_icon="#91c8b4", inspector_folder="#bddfd1",
+        dialog_bg="#1d2c26", dialog_path_bg="#111916", dialog_path_fg="#cddbd4",
+    ),
+    "slate": dict(
+        name="晨雾极简", desc="中性灰白 · 专注影像", dark=False,
+        accent="#3d5a80", accent_hover="#2e4665", accent_soft="#dce3ec", accent_text="#314b6e",
+        nav_active_fg="#233a57", flat_active_bg="#d7e0eb", flat_active_fg="#233a57",
+        canvas="#fafafa", surface="#ffffff", side="#f0f1f3", toolbar="#e9ebee", status="#f3f4f6",
+        border="#dcdfe4", input_border="#d2d6dc", border_strong="#9ea9b8", focus_border="#4c6f9c",
+        hover="#eff1f4", nav_hover="#e2e5ea", pressed="#d7dbe2", menu_selected="#e2e8f0", menu_selected_fg="#22364f",
+        ink="#1c2127", text="#262c34", flat_fg="#49525e", muted="#616b78",
+        tooltip_bg="#24292f", tooltip_fg="#ffffff",
+        note_bg="#fdf3e3", note_fg="#834d11",
+        scroll_handle="#c7cdd6", scroll_hover="#9ea7b4",
+        progress_bg="#e2e5e9", table_alt="#f5f6f8", table_grid="#e7e9ed", header_fg="#46505c",
+        disabled_bg="#f2f3f5", disabled_fg="#8d95a0", disabled_border="#dee1e6",
+        primary_disabled_bg="#d8dee7", primary_disabled_fg="#687484",
+        groove_bg="#d9dde3", placeholder_bg="#eceef1", placeholder_icon="#9ca5b1",
+        logo_back="#8ca5c5", logo_sun="#ffd98a", logo_hill="#f5f7fa",
+        viewer_bg="#14161a", viewer_hover="#2e333c", viewer_checked="#385376",
+        viewer_text="#f0f2f5", viewer_quiet="#aeb6c2", viewer_groove="#464d59",
+        viewer_sub="#91b4e2", viewer_handle="#eef2f7",
+        inspector_bg="#1e2228", inspector_card="#292f37", inspector_rule="#39404b",
+        inspector_text="#edf0f3", inspector_sub="#b5bec9", inspector_datum="#a3aebc",
+        inspector_section="#e9edf2", inspector_state="#9bc0f0", inspector_alert="#ffcb8d",
+        inspector_mini_hover="#3f4754", inspector_icon="#9db2cc", inspector_folder="#cbd6e6",
+        dialog_bg="#232830", dialog_path_bg="#15181d", dialog_path_fg="#d1d6dd",
+    ),
+    "charcoal": dict(
+        name="暮色深灰", desc="中性暗色 · 修图无偏色", dark=True,
+        accent="#3470d1", accent_hover="#4780dd", accent_soft="#283d5e", accent_text="#88b6ff",
+        nav_active_fg="#b8d4ff", flat_active_bg="#2a3a52", flat_active_fg="#b8d4ff",
+        canvas="#181a1e", surface="#242830", side="#1f2227", toolbar="#24282f", status="#1d2025",
+        border="#30353e", input_border="#383e48", border_strong="#596475", focus_border="#5a92ec",
+        hover="#2c313a", nav_hover="#282d35", pressed="#333944", menu_selected="#2d3c52", menu_selected_fg="#d8e7ff",
+        ink="#f1f3f6", text="#dfe4eb", flat_fg="#b4bcc8", muted="#95a0b0",
+        tooltip_bg="#333a45", tooltip_fg="#f3f5f8",
+        note_bg="#3d2e18", note_fg="#ffd08f",
+        scroll_handle="#3e4552", scroll_hover="#566070",
+        progress_bg="#2b3038", table_alt="#20242b", table_grid="#2e333c", header_fg="#b5becc",
+        disabled_bg="#21252b", disabled_fg="#646d7b", disabled_border="#2d323a",
+        primary_disabled_bg="#273245", primary_disabled_fg="#6f83a3",
+        groove_bg="#3b424f", placeholder_bg="#23272e", placeholder_icon="#677282",
+        logo_back="#5c93eb", logo_sun="#ffd885", logo_hill="#eef3fa",
+        viewer_bg="#121417", viewer_hover="#2f3540", viewer_checked="#2d568c",
+        viewer_text="#eff2f6", viewer_quiet="#a7b1c0", viewer_groove="#454c58",
+        viewer_sub="#7eb2ff", viewer_handle="#eef3fa",
+        inspector_bg="#1d2025", inspector_card="#282c34", inspector_rule="#363c46",
+        inspector_text="#edf0f4", inspector_sub="#b2bac6", inspector_datum="#9ca6b6",
+        inspector_section="#eceff4", inspector_state="#8ebeff", inspector_alert="#ffcb8d",
+        inspector_mini_hover="#3b424f", inspector_icon="#94a8c4", inspector_folder="#c4d3e8",
+        dialog_bg="#22262d", dialog_path_bg="#15181c", dialog_path_fg="#d1d7e0",
+    ),
+    "midnight": dict(
+        name="深海夜蓝", desc="暗夜蓝调 · 与查看器呼应", dark=True,
+        accent="#2f6dd0", accent_hover="#417de0", accent_soft="#243f6b", accent_text="#8bc0ff",
+        nav_active_fg="#b9d8ff", flat_active_bg="#243d63", flat_active_fg="#b9d8ff",
+        canvas="#111a2b", surface="#1c2a44", side="#162238", toolbar="#1c2c47", status="#142035",
+        border="#283b5c", input_border="#31476e", border_strong="#5476aa", focus_border="#5e9cff",
+        hover="#233657", nav_hover="#1f314f", pressed="#2a4066", menu_selected="#264069", menu_selected_fg="#dbeaff",
+        ink="#eef4fc", text="#dce7f5", flat_fg="#a9bedc", muted="#8fa8c9",
+        tooltip_bg="#2a3e61", tooltip_fg="#f2f7ff",
+        note_bg="#3b2d1b", note_fg="#ffd294",
+        scroll_handle="#354d73", scroll_hover="#4f6d9b",
+        progress_bg="#20324f", table_alt="#17243b", table_grid="#263856", header_fg="#aec4e3",
+        disabled_bg="#172338", disabled_fg="#5e7496", disabled_border="#243450",
+        primary_disabled_bg="#203455", primary_disabled_fg="#6985ae",
+        groove_bg="#334a6e", placeholder_bg="#1a2840", placeholder_icon="#627ea6",
+        logo_back="#6ca8ff", logo_sun="#ffd885", logo_hill="#f0f6ff",
+        viewer_bg="#101a2d", viewer_hover="#314967", viewer_checked="#2d568c",
+        viewer_text="#edf3f5", viewer_quiet="#adc0df", viewer_groove="#455f83",
+        viewer_sub="#88b9ff", viewer_handle="#e7f8f6",
+        inspector_bg="#18263d", inspector_card="#233654", inspector_rule="#314665",
+        inspector_text="#edf1f3", inspector_sub="#b6c8e3", inspector_datum="#a8bfdf",
+        inspector_section="#e6efef", inspector_state="#91c6ff", inspector_alert="#ffca8d",
+        inspector_mini_hover="#3a557a", inspector_icon="#9bbce7", inspector_folder="#c4d8f8",
+        dialog_bg="#1d2b45", dialog_path_bg="#131a24", dialog_path_fg="#cfdae8",
+    ),
+}
+THEME_ORDER = ("sky", "paper", "sage", "slate", "charcoal", "midnight")
+CURRENT_THEME = "sky"
+
+ACCENT = THEMES["sky"]["accent"]
+MUTED = THEMES["sky"]["muted"]
+INK = THEMES["sky"]["ink"]
+CANVAS = THEMES["sky"]["canvas"]
 FONT = "Microsoft YaHei UI"
 PATHS = {
+    "settings":"M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z",
     "trash":"M3 6h18M9 6V3h6v3M5 6l1 14q0 1 1 1h10q1 0 1-1l1-14M10 10v7M14 10v7",
     "minus":"M4 12h16",
     "down":"M6 9l6 6 6-6",
@@ -46,7 +202,13 @@ PATHS = {
 }
 
 
-def icon(name, color=MUTED, fill=False):
+def palette(name=None):
+    return THEMES.get(name or CURRENT_THEME, THEMES["sky"])
+
+
+def icon(name, color=None, fill=False):
+    if color is None:
+        color = MUTED
     pix = QPixmap(44,44)
     pix.fill(Qt.transparent)
     if name:
@@ -77,6 +239,7 @@ class BrandMark(QWidget):
 
 
 def draw_logo(pix,size):
+    t=palette()
     p=QPainter(pix)
     p.setRenderHint(QPainter.Antialiasing)
     p.scale(size/40,size/40)
@@ -84,14 +247,14 @@ def draw_logo(pix,size):
     p.save()
     p.translate(24,17)
     p.rotate(10)
-    p.setBrush(QColor("#80befe"))
+    p.setBrush(QColor(t["logo_back"]))
     p.drawRoundedRect(QRectF(-14,-14,28,28),6,6)
     p.restore()
-    p.setBrush(QColor(ACCENT))
+    p.setBrush(QColor(t["accent"]))
     p.drawRoundedRect(QRectF(2,9,31,29),7,7)
-    p.setBrush(QColor("#ffda92"))
+    p.setBrush(QColor(t["logo_sun"]))
     p.drawEllipse(QPointF(24,17),3.1,3.1)
-    p.setBrush(QColor("#f3faf6"))
+    p.setBrush(QColor(t["logo_hill"]))
     p.drawPolygon([QPointF(6,32),QPointF(14,19),QPointF(21,28),QPointF(25,24),QPointF(30,32)])
     p.end()
 
@@ -108,10 +271,15 @@ def font(pixels,bold=False):
 class FilterBox(QComboBox):
     def __init__(self):
         super().__init__()
+        self._chevron_color=""
         self.chevron=icon("down")
 
     def paintEvent(self,event):
         super().paintEvent(event)
+        color=palette()["muted"]
+        if color!=self._chevron_color:
+            self._chevron_color=color
+            self.chevron=icon("down",color)
         painter=QPainter(self)
         self.chevron.paint(painter,self.width()-23,(self.height()-15)//2,15,15)
         painter.end()
@@ -134,6 +302,8 @@ def button(text="", fn=None, glyph="", role="", tip=""):
         b.clicked.connect(lambda _=False: fn())
     b.setCursor(Qt.PointingHandCursor)
     if glyph:
+        b.setProperty("glyph",glyph)
+        b.setProperty("role",role)
         b.setIcon(icon(glyph,"#ffffff" if role in ("primary","dark") else MUTED))
         b.setIconSize(QSize(17,17))
     if role:
@@ -142,6 +312,18 @@ def button(text="", fn=None, glyph="", role="", tip=""):
         b.setToolTip(tip)
         b.setAccessibleName(tip)
     return b
+
+
+def refresh_icons(root):
+    for b in root.findChildren(QPushButton):
+        glyph=b.property("glyph")
+        if glyph and not (b.isCheckable() and b.objectName()=="nav"):
+            role=b.property("role")
+            b.setIcon(icon(glyph,"#ffffff" if role in ("primary","dark") else MUTED))
+    for w in root.findChildren(BrandMark):
+        w.update()
+    for w in root.findChildren(FilterBox):
+        w.update()
 
 
 def layout(parent=None,vertical=False,space=8,margins=(0,0,0,0)):
@@ -159,67 +341,106 @@ def panel(name="",vertical=False,space=8,margins=(0,0,0,0)):
 
 def line():
     w=QFrame()
+    w.setObjectName("rule")
     w.setFixedHeight(1)
-    w.setStyleSheet("background:#ccdef6")
     return w
 
 
-def theme(app: QApplication):
+def _build_qpalette(t):
+    pal=QPalette()
+    pal.setColor(QPalette.Window,QColor(t["canvas"]))
+    pal.setColor(QPalette.WindowText,QColor(t["text"]))
+    pal.setColor(QPalette.Base,QColor(t["surface"]))
+    pal.setColor(QPalette.AlternateBase,QColor(t["table_alt"]))
+    pal.setColor(QPalette.Text,QColor(t["text"]))
+    pal.setColor(QPalette.Button,QColor(t["surface"]))
+    pal.setColor(QPalette.ButtonText,QColor(t["text"]))
+    pal.setColor(QPalette.Light,QColor(t["border_strong"]))
+    pal.setColor(QPalette.Midlight,QColor(t["border"]))
+    pal.setColor(QPalette.Mid,QColor(t["border_strong"]))
+    pal.setColor(QPalette.Dark,QColor(t["muted"]))
+    pal.setColor(QPalette.Shadow,QColor("#000000"))
+    pal.setColor(QPalette.ToolTipBase,QColor(t["tooltip_bg"]))
+    pal.setColor(QPalette.ToolTipText,QColor(t["tooltip_fg"]))
+    pal.setColor(QPalette.Highlight,QColor(t["accent"]))
+    pal.setColor(QPalette.HighlightedText,QColor("#ffffff"))
+    pal.setColor(QPalette.PlaceholderText,QColor(t["muted"]))
+    pal.setColor(QPalette.Disabled,QPalette.Text,QColor(t["disabled_fg"]))
+    pal.setColor(QPalette.Disabled,QPalette.ButtonText,QColor(t["disabled_fg"]))
+    pal.setColor(QPalette.Disabled,QPalette.WindowText,QColor(t["disabled_fg"]))
+    return pal
+
+
+def theme(app: QApplication, name="sky"):
+    global CURRENT_THEME, ACCENT, MUTED, INK, CANVAS
+    if name not in THEMES:
+        name = "sky"
+    CURRENT_THEME = name
+    t = THEMES[name]
+    ACCENT = t["accent"]
+    MUTED = t["muted"]
+    INK = t["ink"]
+    CANVAS = t["canvas"]
     app.setStyle("Fusion")
     app.setFont(font(15))
-    app.setStyleSheet("""
-    * {color:#193557; selection-color:white; selection-background-color:#285fbb}
-    QMainWindow {background:#f9fcff}
-    QDialog,QMenu,QScrollArea,QTableWidget,QListWidget,QMessageBox{background:white}
-    QToolTip{background:#193757;color:white;border:none;padding:6px;font-size:13px}
-    QLabel{background:transparent}
-    QLabel#title{font-size:24px;font-weight:bold;color:#142e51}
-    QLabel#brand{font-size:20px;font-weight:bold;color:#142e51}
-    QLabel#heading{font-size:16px;font-weight:bold}
-    QLabel#muted{color:#506989;font-size:14px}
-    QLabel#tiny{color:#506989;font-size:13px}
-    QLabel#accent{color:#1e56ab;font-weight:bold}
-    QLabel#note{color:#885115;background:#fff6e7;border-radius:8px;padding:9px;font-size:13px}
-    QFrame#side,QFrame#soft,QWidget#leftMenu{background:#e9f3ff}
-    QFrame#side{border-right:1px solid #d6e7fb}
-    QFrame#soft{border-radius:10px}
-    QFrame#toolbar{background:#e2efff;border-radius:9px}
-    QFrame#status{background:#eff6ff;border-top:1px solid #d6e7fb}
-    QPushButton,QComboBox,QLineEdit,QDateTimeEdit,QSpinBox,QDoubleSpinBox{border:1px solid #ccdef4;background:white;border-radius:8px;padding:7px 11px;min-height:21px}
-    QPushButton:hover,QComboBox:hover{background:#eef6ff;border-color:#91b9ea}
-    QPushButton:pressed{background:#d5e7ff}
-    QPushButton:focus,QLineEdit:focus,QComboBox:focus,QDateTimeEdit:focus{border:1px solid #3771ce}
-    QPushButton:disabled{color:#8196b2;background:#f0f6ff;border-color:#dce8f7}
-    QPushButton#primary{color:white;background:#285fbb;border-color:#285fbb;padding:7px 14px}
-    QPushButton#primary:hover{background:#194f9f}
-    QPushButton#primary:disabled{background:#d6e6fb;border-color:#d6e6fb;color:#587599}
-    QPushButton#flat,QPushButton#nav{background:transparent;border:1px solid transparent}
-    QPushButton#flat{padding:5px 7px;color:#344f76;font-size:14px}
-    QPushButton#flat:hover,QPushButton#nav:hover{background:#dbeaff}
-    QPushButton#nav{text-align:left;padding:8px 9px;border-radius:8px}
-    QPushButton#nav:checked{background:#c9e1ff;color:#174e9a;font-weight:bold}
-    QPushButton#flat:checked{background:#d3e6ff;color:#1b519d}
-    QComboBox{padding-right:22px;color:#193557;font-size:15px}
-    QComboBox::drop-down{border:none;width:24px}
-    QComboBox QAbstractItemView{background:white;border:1px solid #ccdef4;padding:4px}
-    QCheckBox,QRadioButton{spacing:6px}
-    QScrollArea{border:none;background:transparent}
-    QScrollBar:vertical{width:10px;border:0;background:transparent}
-    QScrollBar::handle:vertical{background:#c1d7f1;border-radius:4px;min-height:36px;margin:1px}
-    QScrollBar::handle:vertical:hover{background:#95b7df}
-    QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0}
-    QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical{background:none}
-    QProgressBar{border:none;background:#e0edff;max-height:5px;border-radius:2px}
-    QProgressBar::chunk{background:#285fbb;border-radius:2px}
-    QMenu{border:1px solid #d6e7fb;border-radius:7px;padding:5px}
-    QMenu::item{padding:8px 22px 8px 14px}
-    QMenu::item:selected{background:#dfedff;color:#154990;border-radius:4px}
-    QMenu::separator{height:1px;background:#dbe8fa;margin:4px 8px}
-    QTableWidget,QTableView,QListWidget{border:1px solid #d6e7fb;border-radius:6px;background:white;gridline-color:#e4eeff;alternate-background-color:#f5f9ff}
-    QHeaderView::section{background:#e9f3ff;color:#36547c;border:none;padding:7px;text-align:left;font-size:13px}
-    QSlider::groove:horizontal{background:#d5e5f9;border:0;height:4px;border-radius:2px}
-    QSlider::handle:horizontal{background:#285fbb;width:14px;margin:-5px 0;border-radius:7px}
-    QSlider::sub-page:horizontal{background:#285fbb;border-radius:2px}
+    app.setPalette(_build_qpalette(t))
+    app.setStyleSheet(f"""
+    * {{color:{t['text']}; selection-color:white; selection-background-color:{t['accent']}}}
+    QMainWindow {{background:{t['canvas']}}}
+    QDialog,QMenu,QScrollArea,QTableWidget,QListWidget,QMessageBox{{background:{t['surface']}}}
+    QToolTip{{background:{t['tooltip_bg']};color:{t['tooltip_fg']};border:none;padding:6px;font-size:13px}}
+    QLabel{{background:transparent}}
+    QLabel#title{{font-size:24px;font-weight:bold;color:{t['ink']}}}
+    QLabel#brand{{font-size:20px;font-weight:bold;color:{t['ink']}}}
+    QLabel#heading{{font-size:16px;font-weight:bold;color:{t['ink']}}}
+    QLabel#muted{{color:{t['muted']};font-size:14px}}
+    QLabel#tiny{{color:{t['muted']};font-size:13px}}
+    QLabel#accent{{color:{t['accent_text']};font-weight:bold}}
+    QLabel#note{{color:{t['note_fg']};background:{t['note_bg']};border-radius:8px;padding:9px;font-size:13px}}
+    QFrame#rule{{background:{t['border']}}}
+    QFrame#side,QFrame#soft,QWidget#leftMenu{{background:{t['side']}}}
+    QFrame#side{{border-right:1px solid {t['border']}}}
+    QFrame#soft{{border-radius:10px}}
+    QFrame#toolbar{{background:{t['toolbar']};border-radius:9px}}
+    QFrame#status{{background:{t['status']};border-top:1px solid {t['border']}}}
+    QFrame#settingsCard{{background:{t['side']};border:1px solid {t['border']};border-radius:10px}}
+    QFrame#settingsFooter{{background:{t['status']};border-top:1px solid {t['border']}}}
+    QPushButton,QComboBox,QLineEdit,QDateTimeEdit,QSpinBox,QDoubleSpinBox{{border:1px solid {t['input_border']};background:{t['surface']};border-radius:8px;padding:7px 11px;min-height:21px;color:{t['text']}}}
+    QPushButton:hover,QComboBox:hover{{background:{t['hover']};border-color:{t['border_strong']}}}
+    QPushButton:pressed{{background:{t['pressed']}}}
+    QPushButton:focus,QLineEdit:focus,QComboBox:focus,QDateTimeEdit:focus{{border:1px solid {t['focus_border']}}}
+    QPushButton:disabled{{color:{t['disabled_fg']};background:{t['disabled_bg']};border-color:{t['disabled_border']}}}
+    QPushButton#primary{{color:white;background:{t['accent']};border-color:{t['accent']};padding:7px 14px}}
+    QPushButton#primary:hover{{background:{t['accent_hover']};border-color:{t['accent_hover']}}}
+    QPushButton#primary:disabled{{background:{t['primary_disabled_bg']};border-color:{t['primary_disabled_bg']};color:{t['primary_disabled_fg']}}}
+    QPushButton#flat,QPushButton#nav{{background:transparent;border:1px solid transparent}}
+    QPushButton#flat{{padding:5px 7px;color:{t['flat_fg']};font-size:14px}}
+    QPushButton#flat:hover,QPushButton#nav:hover{{background:{t['nav_hover']}}}
+    QPushButton#nav{{text-align:left;padding:8px 9px;border-radius:8px}}
+    QPushButton#nav:checked{{background:{t['accent_soft']};color:{t['nav_active_fg']};font-weight:bold}}
+    QPushButton#flat:checked{{background:{t['flat_active_bg']};color:{t['flat_active_fg']}}}
+    QComboBox{{padding-right:22px;color:{t['text']};font-size:15px}}
+    QComboBox::drop-down{{border:none;width:24px}}
+    QComboBox QAbstractItemView{{background:{t['surface']};border:1px solid {t['input_border']};padding:4px;color:{t['text']};selection-background-color:{t['menu_selected']};selection-color:{t['menu_selected_fg']}}}
+    QCheckBox,QRadioButton{{spacing:6px;background:transparent}}
+    QScrollArea{{border:none;background:transparent}}
+    QScrollBar:vertical{{width:10px;border:0;background:transparent}}
+    QScrollBar::handle:vertical{{background:{t['scroll_handle']};border-radius:4px;min-height:36px;margin:1px}}
+    QScrollBar::handle:vertical:hover{{background:{t['scroll_hover']}}}
+    QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{{height:0}}
+    QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical{{background:none}}
+    QProgressBar{{border:none;background:{t['progress_bg']};max-height:5px;border-radius:2px}}
+    QProgressBar::chunk{{background:{t['accent']};border-radius:2px}}
+    QMenu{{border:1px solid {t['border']};border-radius:7px;padding:5px;background:{t['surface']}}}
+    QMenu::item{{padding:8px 22px 8px 14px;color:{t['text']}}}
+    QMenu::item:selected{{background:{t['menu_selected']};color:{t['menu_selected_fg']};border-radius:4px}}
+    QMenu::separator{{height:1px;background:{t['border']};margin:4px 8px}}
+    QTableWidget,QTableView,QListWidget{{border:1px solid {t['border']};border-radius:6px;background:{t['surface']};gridline-color:{t['table_grid']};alternate-background-color:{t['table_alt']};color:{t['text']}}}
+    QListWidget::item:selected{{background:{t['menu_selected']};color:{t['menu_selected_fg']}}}
+    QHeaderView::section{{background:{t['side']};color:{t['header_fg']};border:none;padding:7px;text-align:left;font-size:13px}}
+    QSlider::groove:horizontal{{background:{t['groove_bg']};border:0;height:4px;border-radius:2px}}
+    QSlider::handle:horizontal{{background:{t['accent']};width:14px;margin:-5px 0;border-radius:7px}}
+    QSlider::sub-page:horizontal{{background:{t['accent']};border-radius:2px}}
     """)
 
 
@@ -230,6 +451,7 @@ class WelcomeArt(QWidget):
         self.setFixedSize(330,184)
 
     def paintEvent(self,event):
+        dark=palette()["dark"]
         p=QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(Qt.NoPen)
@@ -240,9 +462,9 @@ class WelcomeArt(QWidget):
             p.translate(x,y)
             p.rotate(angle)
             for k in range(6):
-                p.setBrush(QColor(29,49,64,6))
+                p.setBrush(QColor(0,0,0,12) if dark else QColor(29,49,64,6))
                 p.drawRoundedRect(QRectF(-90-k, -63-k,180+2*k,135+2*k),11,11)
-            p.setBrush(QColor("white"))
+            p.setBrush(QColor("#e8ecf2" if dark else "white"))
             p.drawRoundedRect(QRectF(-90,-65,180,135),10,10)
             frame=QPainterPath()
             frame.addRoundedRect(QRectF(-84,-59,168,117),6,6)

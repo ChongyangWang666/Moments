@@ -8,6 +8,7 @@ from PySide6.QtGui import QImage
 
 from moments.library import Catalog,Control
 from moments.previews import PhotoLoader,decode_photo
+from tests.sample import clip
 
 
 class TestPreviews(unittest.TestCase):
@@ -31,6 +32,19 @@ class TestPreviews(unittest.TestCase):
                 Path(f.path).write_bytes(b"changed")
                 with self.assertRaises(OSError):
                     decode_photo(f)
+
+    def test_video_poster_decode(self):
+        with TemporaryDirectory() as temp:
+            root=Path(temp)
+            clip(root/"sample.mov",seconds=1)
+            catalog=Catalog(root/"db")
+            catalog.add_source(root)
+            catalog.scan(Control())
+            items=catalog.all_items()
+            self.assertEqual(len(items),1)
+            image=decode_photo(items[0].main)
+            self.assertFalse(image.isNull())
+            self.assertEqual((image.width(),image.height()),(480,320))
 
     def test_cache_bound_and_stale_completion(self):
         loader=PhotoLoader(None,limit=2*40*40*4)

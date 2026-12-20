@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QScrollArea,QWidget,QSizePolicy,QDialog,QLabel,
                                QFrame,QPushButton,QTextEdit)
 from PySide6.QtGui import QTextOption
 
-from . import media
+from . import media,style
 from .style import label,layout,panel,button,icon
 from .dialogs import reveal
 from .recycle import local_pairs
@@ -32,7 +32,7 @@ class Elided(QLabel):
 
 def tiny_icon(name):
     x=label()
-    x.setPixmap(icon(name,"#9bbce7").pixmap(16,16))
+    x.setPixmap(icon(name,style.palette()["inspector_icon"]).pixmap(16,16))
     return x
 
 
@@ -47,24 +47,25 @@ class Inspector(QScrollArea):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setFocusPolicy(Qt.NoFocus)
         self.setObjectName("inspector")
-        self.setStyleSheet("""
-          QScrollArea#inspector,QWidget#sheet {background:#1b2940;border:none}
-          QScrollBar:vertical {background:#1b2940;width:8px}
-          QScrollBar::handle:vertical {background:#3e5b80}
-          QLabel {font-size:13px;color:#edf1f3}
-          QLabel#hero {font-size:19px;font-weight:bold}
-          QLabel#sub {color:#b6c8e3;font-size:12px}
-          QLabel#datum {color:#a8bfdf;font-size:12px}
-          QLabel#section {color:#e6efef;font-size:14px;font-weight:bold}
-          QLabel#state {color:#91c6ff;font-size:12px}
-          QLabel#attention {color:#ffca8d;font-size:12px}
-          QFrame#rule {background:#314665}
-          QFrame#place {background:#263b59;border-radius:8px}
-          QPushButton#mini,QPushButton#trash {padding:4px;border:0;background:transparent;border-radius:5px}
-          QPushButton#mini:hover {background:#405d81}
-          QPushButton#trash:hover {background:#633942}
-          QPushButton#groupTrash {background:transparent;color:#efb3ad;border:none;font-size:12px;padding:3px 7px}
-          QPushButton#groupTrash:hover {background:#59383d}
+        t=style.palette()
+        self.setStyleSheet(f"""
+          QScrollArea#inspector,QWidget#sheet {{background:{t['inspector_bg']};border:none}}
+          QScrollBar:vertical {{background:{t['inspector_bg']};width:8px}}
+          QScrollBar::handle:vertical {{background:{t['inspector_mini_hover']}}}
+          QLabel {{font-size:13px;color:{t['inspector_text']}}}
+          QLabel#hero {{font-size:19px;font-weight:bold;color:{t['inspector_text']}}}
+          QLabel#sub {{color:{t['inspector_sub']};font-size:12px}}
+          QLabel#datum {{color:{t['inspector_datum']};font-size:12px}}
+          QLabel#section {{color:{t['inspector_section']};font-size:14px;font-weight:bold}}
+          QLabel#state {{color:{t['inspector_state']};font-size:12px}}
+          QLabel#attention {{color:{t['inspector_alert']};font-size:12px}}
+          QFrame#rule {{background:{t['inspector_rule']}}}
+          QFrame#place {{background:{t['inspector_card']};border-radius:8px}}
+          QPushButton#mini,QPushButton#trash {{padding:4px;border:0;background:transparent;border-radius:5px}}
+          QPushButton#mini:hover {{background:{t['inspector_mini_hover']}}}
+          QPushButton#trash:hover {{background:#633942}}
+          QPushButton#groupTrash {{background:transparent;color:#efb3ad;border:none;font-size:12px;padding:3px 7px}}
+          QPushButton#groupTrash:hover {{background:#59383d}}
         """)
 
     def section(self,name,glyph,value="",alert=False):
@@ -103,7 +104,7 @@ class Inspector(QScrollArea):
             row.addWidget(label("归档","state"))
         if f.available:
             open_btn=button("",lambda:reveal(Path(f.path).parent),role="mini",tip="打开所在目录\n"+f.path)
-            open_btn.setIcon(icon("folder","#c4d8f8"))
+            open_btn.setIcon(icon("folder",style.palette()["inspector_folder"]))
             row.addWidget(open_btn)
             if f.kind!="extra":
                 delete=button("",lambda:self.remove([f]),role="trash",tip="移入回收站\n"+f.path)
@@ -199,14 +200,18 @@ class RecycleDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("确认删除")
         self.setFixedWidth(510)
-        self.setStyleSheet("""
-            QDialog{background:#1d2b45}
-            QLabel{color:#e9eff3;font-size:14px}
-            QLabel#danger{color:#ffb5ac;font-size:17px;font-weight:bold}
-            QLabel#caption{font-size:17px;font-weight:bold}
-            QTextEdit#path{font-size:13px;background:#151b21;color:#cfdae1;border-radius:7px;padding:7px}
-            QPushButton#remove {background:#a73f40;color:white;padding:8px 15px;border:1px solid #c3696a}
-            QPushButton#remove:hover {background:#bd4c4e}
+        t=style.palette()
+        self.setStyleSheet(f"""
+            QDialog{{background:{t['dialog_bg']}}}
+            QLabel{{color:{t['inspector_text']};font-size:14px}}
+            QLabel#danger{{color:#ffb5ac;font-size:17px;font-weight:bold}}
+            QLabel#caption{{color:{t['inspector_text']};font-size:17px;font-weight:bold}}
+            QTextEdit#path{{font-size:13px;background:{t['dialog_path_bg']};color:{t['dialog_path_fg']};border:none;border-radius:7px;padding:7px}}
+            QPushButton#cancel {{background:{t['inspector_card']};color:{t['inspector_text']};border:1px solid {t['inspector_rule']};padding:8px 15px;border-radius:8px}}
+            QPushButton#cancel:hover {{background:{t['inspector_mini_hover']}}}
+            QPushButton#remove {{background:#a73f40;color:white;padding:8px 15px;border:1px solid #c3696a;border-radius:8px}}
+            QPushButton#remove:hover {{background:#bd4c4e}}
+            QPushButton#remove:focus {{border:2px solid #ffd1cc}}
         """)
         col=layout(self,True,14,(22,22,22,22))
         col.addWidget(label("确认移入回收站？","caption"))
@@ -215,6 +220,7 @@ class RecycleDialog(QDialog):
             name=QTextEdit()
             name.setObjectName("path")
             name.setReadOnly(True)
+            name.setFocusPolicy(Qt.NoFocus)
             name.setWordWrapMode(QTextOption.WrapAnywhere)
             name.setPlainText(f.path)
             name.ensurePolished()
@@ -224,9 +230,11 @@ class RecycleDialog(QDialog):
             col.addWidget(name)
         row=layout()
         row.addStretch()
-        cancel=button("取消",self.reject)
-        cancel.setDefault(True)
-        cancel.setFocus()
+        cancel=button("取消",self.reject,role="cancel")
         row.addWidget(cancel)
-        row.addWidget(button("仍然移入回收站" if request.last else "移入回收站",self.accept,role="remove"))
+        confirm=button("仍然移入回收站" if request.last else "移入回收站",self.accept,role="remove")
+        confirm.setAutoDefault(True)
+        confirm.setDefault(True)
+        confirm.setFocus()
+        row.addWidget(confirm)
         col.addLayout(row)

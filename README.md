@@ -15,11 +15,13 @@ uv pip install --python .win\Scripts\python.exe -r requirements.txt
 .\build.ps1
 ~~~
 
-当前版本为 0.2.2。构建结果位于 release/Moments-0.2.2，同时生成不含个人数据的 Moments-0.2.2-win-x64.zip。使用独立 CPython 运行库与 Windows 启动器，避免每次启动解压大型媒体组件。构建需要标准 CPython 3.12 的 pythonw.exe、DLLs、Lib 和系统 .NET Framework 的 csc.exe。程序不启动本地服务。
+当前版本为 0.2.3。构建结果原地更新到固定的 release/Moments 目录，不会覆盖其中的 data 图库；同时生成不含个人数据的 Moments-0.2.3-win-x64.zip（解压目录为 Moments-0.2.3）。使用独立 CPython 运行库与 Windows 启动器，避免每次启动解压大型媒体组件。构建需要标准 CPython 3.12 的 pythonw.exe、DLLs、Lib 和系统 .NET Framework 的 csc.exe。程序不启动本地服务。
 
 查看器中滚轮上下翻页，Ctrl + 滚轮缩放，右侧详情区域独立滚动。主界面使用浅蓝配色与微软雅黑 UI。
 
 0.2.2 在翻页时优先显示可用的缩略图，随后用后台解码的大图替换。查看器会沿翻页方向预读相邻照片，已解码图像的缓存上限为 8 张和 160 MiB，关闭查看器后释放。缓存上限不含解码所需的临时内存和当前显示的图像。
+
+0.2.3 优化了实况与视频播放衔接（先显示静图或视频首帧，待首帧解码就绪后再切入播放，避免黑屏闪烁；视频播放结束后回到首帧并重置进度；避免播放中途瞬态无效帧导致画面定格），在查看器中支持按 Delete 弹出回收站确认框（Enter 确认，Esc 取消，实况同目录成对删除），新增“设置”窗口（6 套浅/深色配色即时切换、硬件/软件视频解码切换及查看器偏好，保存于 data/settings.json），并将本地构建改为原地更新 release/Moments 以长期复用旁边的 data 图库。
 
 ## 测试与数据
 

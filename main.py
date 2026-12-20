@@ -11,26 +11,37 @@ from PySide6.QtCore import QLockFile,QTranslator,QLibraryInfo
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication,QMessageBox
 from moments.library import Catalog
+from moments.settings import DEFAULTS,load_settings
 from moments.window import Window
 from moments.style import logo,theme
 from moments.storage import application_data
 
 
 def main():
+    folder=None
+    folder_error=None
+    prefs=dict(DEFAULTS)
+    if "--self-test" not in sys.argv:
+        try:
+            folder=application_data(__file__)
+        except (OSError,ValueError,sqlite3.Error) as exc:
+            folder_error=exc
+        else:
+            prefs=load_settings(folder)
+            if prefs["decode"]=="software":
+                os.environ["QT_FFMPEG_DECODING_HW_DEVICE_TYPES"]=","
     app=QApplication(sys.argv)
     app.setApplicationName("我的图库")
     app.setWindowIcon(QIcon(logo(160)))
     translate=QTranslator(app)
     if translate.load("qtbase_zh_CN",QLibraryInfo.path(QLibraryInfo.TranslationsPath)):
         app.installTranslator(translate)
-    theme(app)
+    theme(app,prefs["theme"])
     if "--self-test" in sys.argv:
         from tests.smoke import run
         return run(app)
-    try:
-        folder=application_data(__file__)
-    except (OSError,ValueError,sqlite3.Error) as exc:
-        QMessageBox.warning(None,"无法打开图库",f"{exc}\n\n请将完整程序放在可写入的目录。")
+    if folder_error is not None:
+        QMessageBox.warning(None,"无法打开图库",f"{folder_error}\n\n请将完整程序放在可写入的目录。")
         return 0
     lock=QLockFile(str(folder/"application.lock"))
     lock.setStaleLockTime(0)
@@ -45,7 +56,7 @@ def main():
         QMessageBox.warning(None,"我的图库",f"操作未完成\n{value}\n\n详情见 {folder} 下的 errors.log")
     sys.excepthook=error
     try:
-        window=Window(Catalog(folder))
+        window=Window(Catalog(folder),prefs)
     except (OSError,sqlite3.Error) as exc:
         QMessageBox.warning(None,"无法读取图库",f"{folder}\n\n{exc}")
         return 0

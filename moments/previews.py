@@ -7,12 +7,34 @@ from PIL import Image,ImageOps
 from PySide6.QtCore import QObject,Qt,Signal,Slot
 from PySide6.QtGui import QImage,QImageReader
 
+from . import media
+
 
 MAX_EDGE=5600
+POSTER_EDGE=2560
+
+
+def _to_qimage(image):
+    rgb=image if image.mode=="RGB" else image.convert("RGB")
+    raw=rgb.tobytes()
+    # convertToFormat owns its buffer after the Python bytes go out of scope.
+    pixels=QImage(raw,rgb.width,rgb.height,rgb.width*3,QImage.Format_RGB888)
+    return pixels.convertToFormat(QImage.Format_RGB32)
 
 
 def decode_photo(f):
     f.verify()
+    if f.kind=="video":
+        with media.open_video(f.path) as clip:
+            stream=clip.streams.video[0]
+            stream.codec_context.thread_count=2
+            frame=next(clip.decode(stream))
+            ratio=min(1,POSTER_EDGE/max(frame.width,frame.height))
+            image=frame.to_image(width=max(1,int(frame.width*ratio)),height=max(1,int(frame.height*ratio)))
+            rotation=getattr(frame,"rotation",0)
+            if rotation:
+                image=image.rotate(rotation,expand=True)
+            return _to_qimage(image)
     # Return display-ready pixels. A JPEG round trip would both lose detail and
     # require the GUI thread to decode the resulting multi-megapixel JPEG.
     if Path(f.path).suffix.lower() in (".jpg",".jpeg"):
@@ -27,11 +49,7 @@ def decode_photo(f):
     with Image.open(f.path) as source:
         source.thumbnail((MAX_EDGE,MAX_EDGE),Image.Resampling.LANCZOS)
         ImageOps.exif_transpose(source,in_place=True)
-        rgb=source if source.mode=="RGB" else source.convert("RGB")
-        raw=rgb.tobytes()
-        # convertToFormat owns its buffer after the Python bytes go out of scope.
-        pixels=QImage(raw,rgb.width,rgb.height,rgb.width*3,QImage.Format_RGB888)
-        return pixels.convertToFormat(QImage.Format_RGB32)
+        return _to_qimage(source)
 
 
 def photo_key(f):

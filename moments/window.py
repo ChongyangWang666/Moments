@@ -3,20 +3,23 @@ import json
 import os
 from PySide6.QtCore import Qt,QTimer,QSize,QUrl
 from PySide6.QtGui import QAction,QKeySequence,QShortcut
-from PySide6.QtWidgets import (QMainWindow,QWidget,QScrollArea,QStackedWidget,
+from PySide6.QtWidgets import (QMainWindow,QWidget,QScrollArea,QStackedWidget,QApplication,
     QLineEdit,QSlider,QMenu,QFileDialog,QInputDialog,QMessageBox,QProgressBar,QSizePolicy,QDialog)
 
-from . import VERSION
-from .style import layout,panel,button,label,line,BrandMark,icon,WelcomeArt,ACCENT,MUTED,FilterBox
+from . import VERSION,style
+from .style import layout,panel,button,label,line,BrandMark,icon,WelcomeArt,FilterBox
 from .timeline import Timeline
 from .dialogs import (Task,SourceDialog,TimeDialog,ArchiveDialog,progress,confirm,warn,reveal)
+from .settings import SettingsDialog,load_settings
 from .viewer import Viewer
 
 
 class Window(QMainWindow):
-    def __init__(self,catalog):
+    def __init__(self,catalog,settings=None):
         super().__init__()
         self.catalog=catalog
+        self.settings=settings if settings is not None else load_settings(catalog.folder)
+        self.initial_decode=self.settings["decode"]
         self.setWindowTitle("我的图库  ·  本地版  "+VERSION)
         self.resize(1250,795)
         self.setMinimumSize(975,600)
@@ -64,6 +67,8 @@ class Window(QMainWindow):
             self.sidebar.addLayout(self.collections[k])
         self.sidebar.addStretch()
         left.addWidget(line())
+        self.settings_btn=button("  设置",self.open_settings,"settings","nav","外观配色、播放与偏好设置 · Ctrl+,")
+        left.addWidget(self.settings_btn)
         self.source_btn=button("管理来源",self.manage,"source","nav")
         left.addWidget(self.source_btn)
         self.archive_button=button("归档",self.archive,"archive","primary","按拍摄年月复制，保留原件并自动关联归档目录")
@@ -79,7 +84,7 @@ class Window(QMainWindow):
         top.addWidget(self.heading,1)
         self.search=QLineEdit()
         self.search.setPlaceholderText("搜索文件名、标签或日期")
-        self.search.addAction(icon("search"),QLineEdit.LeadingPosition)
+        self.search_action=self.search.addAction(icon("search"),QLineEdit.LeadingPosition)
         self.search.setClearButtonEnabled(True)
         self.search.setMaximumWidth(270)
         self.search.setMinimumWidth(178)
@@ -171,7 +176,7 @@ class Window(QMainWindow):
         right.addWidget(status)
         self.short=[]
         for seq,fn in [("F5",self.scan),("Ctrl+F",self.search.setFocus),("Ctrl+O",self.choose),
-                       ("Ctrl+Z",self.undo),("Ctrl+A",self.all_btn.click),("Esc",lambda:self.grid.select(set()))]:
+                       ("Ctrl+,",self.open_settings),("Ctrl+Z",self.undo),("Ctrl+A",self.all_btn.click),("Esc",lambda:self.grid.select(set()))]:
             key=QShortcut(QKeySequence(seq),self)
             key.activated.connect(fn)
             self.short.append(key)
@@ -226,11 +231,30 @@ class Window(QMainWindow):
         self.mark_tab()
 
     def mark_tab(self):
+        active_fg=style.palette()["nav_active_fg"]
         for k,(b,name,glyph) in self.nav.items():
             b.setChecked(k==self.tab)
-            b.setIcon(icon(glyph,ACCENT if k==self.tab else MUTED))
+            b.setIcon(icon(glyph,active_fg if k==self.tab else style.MUTED))
         self.heading.setText(self.nav[self.tab][1])
         self.heading.setToolTip(self.heading.text())
+
+    def open_settings(self):
+        dlg=SettingsDialog(self,self.catalog.folder,self.settings,self.initial_decode)
+        dlg.changed.connect(self.apply_settings)
+        dlg.exec()
+        dlg.deleteLater()
+
+    def apply_settings(self,new_settings):
+        old_theme=self.settings.get("theme")
+        self.settings=dict(new_settings)
+        if new_settings.get("theme")!=old_theme:
+            style.theme(QApplication.instance(),new_settings["theme"])
+            self.mark_tab()
+            style.refresh_icons(self)
+            self.search_action.setIcon(icon("search",style.MUTED))
+            self.grid.refresh_theme()
+            for dlg in self.findChildren(SettingsDialog):
+                dlg.refresh_theme()
 
     def navigate(self,tab):
         if "missing" in (tab,self.tab):
@@ -542,7 +566,7 @@ class Window(QMainWindow):
 
     def view(self,index):
         if self.grid.data:
-            dlg=Viewer(self,self.grid.data,index,self.catalog)
+            dlg=Viewer(self,self.grid.data,index,self.catalog,self.settings)
             dlg.changed.connect(self.grid.viewport().update)
             dlg.exec()
             index=dlg.index
@@ -578,6 +602,8 @@ class Window(QMainWindow):
 
     def more(self):
         menu=QMenu(self)
+        menu.addAction("设置…\tCtrl+,",self.open_settings)
+        menu.addSeparator()
         menu.addAction("管理照片来源",self.manage)
         menu.addAction("撤销上次校时",self.undo)
         menu.addAction("备份图库记录",self.backup)
@@ -626,8 +652,8 @@ class Window(QMainWindow):
     def show_help(self):
         QMessageBox.information(self,"使用帮助  ·  "+VERSION,
             "1   添加或拖入本地文件夹。iCloud 网页原片请先下载并解压。外接盘变动后按 F5 刷新。\n\n"
-            "2   双击打开。滚轮或左右键翻页，Ctrl + 滚轮缩放，长按照片或按住空格播放实况，F 收藏，F11 全屏，Esc 返回。\n\n"
-            "3   单击选中，Ctrl 多选，Shift 连选，Esc 清空。右键看详情、校时、管理实况。选中一张照片和一个视频可手动配对。\n\n"
+            "2   双击打开。滚轮或左右键翻页，Ctrl + 滚轮缩放，长按照片或按住空格播放实况，F 收藏，Delete 确认删除（Enter 确认，Esc 取消），F11 全屏，Esc 返回。\n\n"
+            "3   单击选中，Ctrl 多选，Shift 连选，Esc 清空。右键看详情、校时、管理实况。选中一张照片和一个视频可手动配对。按 Ctrl+, 打开设置切换配色与解码方式。\n\n"
             "4   按年月归档默认使用已选项目，未选择时使用当前筛选结果。预览后确认才复制。日期未知、实况缺件默认暂缓。\n\n"
             "5   归档目录会自动加入来源。详情中可逐份移入回收站。外部删除全部副本后，刷新可在“缺失文件”中查看。\n\n"
             "图库记录和缓存保存在本机。此版本不连接 iCloud。")

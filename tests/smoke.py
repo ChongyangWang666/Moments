@@ -4,8 +4,8 @@ from threading import Event
 import time
 import traceback
 
-from PySide6.QtGui import QFontDatabase,QWheelEvent
-from PySide6.QtCore import Qt,QPoint,QTimer,QPointF,QRect
+from PySide6.QtGui import QFontDatabase,QWheelEvent,QKeyEvent
+from PySide6.QtCore import Qt,QPoint,QTimer,QPointF,QRect,QEvent
 from PySide6.QtWidgets import QPushButton
 from PySide6.QtTest import QTest
 from moments.library import Catalog
@@ -17,6 +17,8 @@ from moments.timeline import cached_preview
 from moments import viewer as viewer_module
 from moments.inspector import RecycleDialog
 from moments.recycle import inspect_removal
+from moments.settings import SettingsDialog,load_settings
+from moments import style
 from tests.sample import fixture
 
 
@@ -130,6 +132,28 @@ def run(app):
             assert viewer.index==1
             wheel(viewer.video,120)
             assert viewer.index==0
+            # Verify live photo playback does not switch away from the still photo before a frame arrives.
+            viewer.toggle_live()
+            if viewer.awaiting_frame:
+                assert viewer.stack.currentWidget()==viewer.picture
+            wait(lambda:viewer.stack.currentWidget()==viewer.video)
+            viewer.toggle_live()
+            assert viewer.stack.currentWidget()==viewer.picture
+            # Verify video EndOfMedia returns to the first frame poster and can replay.
+            wheel(v,-120)
+            assert viewer.index==1
+            wait(lambda:viewer.stack.currentWidget()==viewer.video and viewer.player.duration()>0)
+            viewer.player.setPosition(max(0,viewer.player.duration()-150))
+            wait(lambda:viewer.stack.currentWidget()==viewer.picture and not viewer.want_video
+                 and viewer.scrub.value()==0 and viewer.video_controls.isVisible())
+            assert viewer.picture.scene().items()
+            viewer.toggle_video()
+            wait(lambda:viewer.stack.currentWidget()==viewer.video and viewer.player.isPlaying())
+            # A transient invalid frame well before the end must not freeze playback on the poster.
+            mid_pos=viewer.player.position()
+            assert mid_pos<viewer.player.duration()-500
+            viewer.on_video_frame(viewer.video.videoSink().videoFrame().__class__())
+            assert viewer.want_video and viewer.stack.currentWidget()==viewer.video
             viewer.reject()
             # Delay one real image past the next decode. Neither completing late
             # nor prefetching may change the active pixels or the zoom level.
@@ -199,6 +223,66 @@ def run(app):
                 (root/"simulated-trash").rename(first)
             finally:
                 viewer_module.execute_removal=original
+            # Verify Delete key opens confirmation for single photo and co-located live pair,
+            # ignores auto-repeat, cancels safely, and advances on confirm.
+            single_photo=next(it for it in win.items if it.kind=="photo" and not it.duplicates)
+            live_item=next(it for it in win.items if it.kind=="live")
+            trash_dir=root/"key-trash"
+            trash_dir.mkdir()
+            removed_paths=[]
+            def sim_key(catalog,request):
+                def mover(p):
+                    src=Path(p)
+                    removed_paths.append(src)
+                    src.rename(trash_dir/src.name)
+                return original(catalog,request,mover)
+            viewer_module.execute_removal=sim_key
+            try:
+                viewer=Viewer(win,[single_photo,live_item],0,catalog)
+                viewer.show()
+                wait(lambda:bool(viewer.picture.scene().items()))
+                repeat=QKeyEvent(QEvent.KeyPress,Qt.Key_Delete,Qt.NoModifier,autorep=True)
+                app.sendEvent(viewer,repeat)
+                assert app.activeModalWidget() is None
+                QTimer.singleShot(80,lambda:QTest.keyPress(app.activeModalWidget(),Qt.Key_Escape))
+                QTest.keyPress(viewer,Qt.Key_Delete)
+                assert not removed_paths and len(viewer.items)==2
+                QTimer.singleShot(80,lambda:QTest.keyPress(app.activeModalWidget(),Qt.Key_Return))
+                QTest.keyPress(viewer,Qt.Key_Delete)
+                assert removed_paths==[Path(single_photo.main.path)] and len(viewer.items)==1
+                assert viewer.current.id==live_item.id
+                live_paths=[Path(p.path) for p in live_item.parts]
+                QTimer.singleShot(80,lambda:QTest.keyPress(app.activeModalWidget(),Qt.Key_Enter))
+                QTest.keyPress(viewer,Qt.Key_Delete)
+                assert set(removed_paths)=={Path(single_photo.main.path),*live_paths}
+                viewer.reject()
+                for p in [Path(single_photo.main.path),*live_paths]:
+                    (trash_dir/p.name).rename(p)
+            finally:
+                viewer_module.execute_removal=original
+            # Verify Settings dialog switches themes live, persists preferences, and supports screenshots.
+            settings_dlg=SettingsDialog(win,catalog.folder,win.settings,win.initial_decode)
+            settings_dlg.changed.connect(win.apply_settings)
+            settings_dlg.show()
+            shot(settings_dlg,"settings-light")
+            settings_dlg.choose_theme("charcoal")
+            assert style.CURRENT_THEME=="charcoal"
+            assert load_settings(catalog.folder)["theme"]=="charcoal"
+            shot(win,"timeline-dark")
+            shot(settings_dlg,"settings-dark")
+            settings_dlg.show_page(1)
+            settings_dlg.inspector_check.setChecked(False)
+            assert not load_settings(catalog.folder)["default_inspector"]
+            settings_dlg.decode_box.setCurrentIndex(1)
+            assert load_settings(catalog.folder)["decode"]=="software"
+            assert settings_dlg.restart_note.isVisible()
+            shot(settings_dlg,"settings-playback")
+            settings_dlg.choose_theme("sky")
+            settings_dlg.inspector_check.setChecked(True)
+            settings_dlg.decode_box.setCurrentIndex(0)
+            settings_dlg.accept()
+            settings_dlg.deleteLater()
+            assert style.CURRENT_THEME=="sky"
             win.scan()
             wait(lambda:not win.job and not win.loading)
             dest=root/"out"

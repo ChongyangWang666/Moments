@@ -8,10 +8,11 @@ from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (QDialog,QStackedWidget,QGraphicsView,QGraphicsScene,QSlider,
                                QApplication,QPushButton,QSizePolicy,QMessageBox,QGraphicsPixmapItem)
 
-from . import media
+from . import media,style
 from .style import layout,panel,button,label,icon
 from .inspector import Inspector,RecycleDialog
-from .recycle import inspect_removal,execute_removal
+from .library import normalized
+from .recycle import inspect_removal,execute_removal,local_pairs
 from .previews import PhotoLoader
 from .timeline import cache_name
 
@@ -26,8 +27,9 @@ class ZoomView(QGraphicsView):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setFocusPolicy(Qt.NoFocus)
-        self.setBackgroundBrush(QColor("#101a2d"))
+        self.setBackgroundBrush(QColor(style.palette()["viewer_bg"]))
         self.level=0
+        self.allow_zoom=True
 
     def load(self,pixmap,refine=False):
         old=self.sceneRect()
@@ -58,6 +60,8 @@ class ZoomView(QGraphicsView):
         self.fitInView(self.sceneRect(),Qt.KeepAspectRatio)
 
     def zoom(self,step):
+        if not self.allow_zoom:
+            return
         if self.level+step<=0:
             self.fit()
         elif self.level+step<=12:
@@ -93,6 +97,8 @@ class ZoomView(QGraphicsView):
         super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self,e):
+        if not self.allow_zoom:
+            return
         self.fit() if self.level else self.zoom(3)
 
     def resizeEvent(self,e):
@@ -104,25 +110,27 @@ class ZoomView(QGraphicsView):
 class Viewer(QDialog):
     changed=Signal()
 
-    def __init__(self,parent,items,index,catalog):
+    def __init__(self,parent,items,index,catalog,settings=None):
         super().__init__(parent)
         self.items,self.index,self.catalog=list(items),index,catalog
+        self.prefs=settings or {}
         self.modified=False
         self.setWindowTitle("查看照片和视频")
         self.resize(max(850,parent.width()-32),max(560,parent.height()-32))
         self.setMinimumSize(760,500)
-        self.setStyleSheet("""
-            QDialog,QStackedWidget,QGraphicsView,QVideoWidget{background:#101a2d;border:none}
-            QLabel{color:#edf3f5}
-            QPushButton{background:transparent;color:#f5fbff;border:none;border-radius:7px;padding:8px}
-            QPushButton:hover{background:#314967}
-            QPushButton:checked{background:#2d568c}
-            QLabel#quiet{color:#adc0df;font-size:12px}
-            QLabel#name{font-weight:bold}
-            QMessageBox{background:#1d2b45}
-            QSlider::handle:horizontal{background:#e7f8f6}
-            QSlider::groove:horizontal{background:#455f83}
-            QSlider::sub-page:horizontal{background:#88b9ff}
+        t=style.palette()
+        self.setStyleSheet(f"""
+            QDialog,QStackedWidget,QGraphicsView,QVideoWidget{{background:{t['viewer_bg']};border:none}}
+            QLabel{{color:{t['viewer_text']}}}
+            QPushButton{{background:transparent;color:#f5fbff;border:none;border-radius:7px;padding:8px}}
+            QPushButton:hover{{background:{t['viewer_hover']}}}
+            QPushButton:checked{{background:{t['viewer_checked']}}}
+            QLabel#quiet{{color:{t['viewer_quiet']};font-size:12px}}
+            QLabel#name{{font-weight:bold;color:{t['viewer_text']}}}
+            QMessageBox{{background:{t['dialog_bg']}}}
+            QSlider::handle:horizontal{{background:{t['viewer_handle']}}}
+            QSlider::groove:horizontal{{background:{t['viewer_groove']}}}
+            QSlider::sub-page:horizontal{{background:{t['viewer_sub']}}}
         """)
         self.photos=PhotoLoader(self)
         self.photos.ready.connect(self.loaded)
@@ -143,9 +151,20 @@ class Viewer(QDialog):
         self.press_timer.setSingleShot(True)
         self.press_timer.timeout.connect(self.long_press)
         self.closing=False
+        self.want_video=False
+        self.awaiting_frame=False
+        self.frame_seq=0
+        self.start_frame_seq=0
+        self.cue_timer=QTimer(self)
+        self.cue_timer.setSingleShot(True)
+        self.cue_timer.timeout.connect(self.cue_live)
+        self.reset_timer=QTimer(self)
+        self.reset_timer.setSingleShot(True)
+        self.reset_timer.timeout.connect(self.reset_player)
         self.player=QMediaPlayer(self)
         self.audio=QAudioOutput(self)
-        self.audio.setVolume(.55)
+        initial_vol=max(0,min(100,int(self.prefs.get("volume",55))))
+        self.audio.setVolume(initial_vol/100)
         self.player.setAudioOutput(self.audio)
         self.player.errorOccurred.connect(self.failed)
         self.player.mediaStatusChanged.connect(self.status)
@@ -167,9 +186,10 @@ class Viewer(QDialog):
         top.addWidget(self.favorite)
         self.live=button("实况",self.toggle_live,"live","dark","长按照片或按住空格播放，松开返回静图")
         top.addWidget(self.live)
-        self.info_button=button("",self.show_info,"info","dark","隐藏详情")
+        show_inspector=bool(self.prefs.get("default_inspector",True))
+        self.info_button=button("",self.show_info,"info","dark","隐藏详情" if show_inspector else "显示详情")
         self.info_button.setCheckable(True)
-        self.info_button.setChecked(True)
+        self.info_button.setChecked(show_inspector)
         top.addWidget(self.info_button)
         top.addWidget(button("",self.full,"full","dark","切换全屏 · F11"))
         outer.addLayout(top)
@@ -182,6 +202,7 @@ class Viewer(QDialog):
         self.video.setMinimumSize(1,1)
         self.video.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Ignored)
         self.player.setVideoOutput(self.video)
+        self.video.videoSink().videoFrameChanged.connect(self.on_video_frame)
         self.message=label(wrap=True)
         self.message.setAlignment(Qt.AlignCenter)
         for w in (self.picture,self.video,self.message):
@@ -190,6 +211,7 @@ class Viewer(QDialog):
         self.next=button("",lambda:self.move_by(1),"right","dark","下一项 · → 或向下滚动")
         body.addWidget(self.next)
         self.info=Inspector(catalog,self.remove_files)
+        self.info.setVisible(show_inspector)
         split.addWidget(self.info)
         outer.addLayout(body,1)
         self.photo_controls,bar=panel()
@@ -204,14 +226,14 @@ class Viewer(QDialog):
         bar.addWidget(self.play)
         self.time=label("00:00 / 00:00")
         self.scrub=QSlider(Qt.Horizontal)
-        self.scrub.sliderMoved.connect(self.player.setPosition)
-        self.scrub.sliderReleased.connect(lambda:self.player.setPosition(self.scrub.value()))
+        self.scrub.sliderMoved.connect(self.seek_video)
+        self.scrub.sliderReleased.connect(lambda:self.seek_video(self.scrub.value()))
         bar.addWidget(self.scrub,1)
         bar.addWidget(self.time)
         bar.addWidget(label("音量"))
         volume=QSlider(Qt.Horizontal)
         volume.setRange(0,100)
-        volume.setValue(55)
+        volume.setValue(initial_vol)
         volume.valueChanged.connect(lambda n:self.audio.setVolume(n/100))
         volume.setFixedWidth(88)
         bar.addWidget(volume)
@@ -252,18 +274,37 @@ class Viewer(QDialog):
     def full(self):
         self.showNormal() if self.isFullScreen() else self.showFullScreen()
 
+    def delete_current(self):
+        if not self.items:
+            return
+        item=self.current
+        f=item.main
+        if not f.available or f.kind=="extra":
+            return
+        if item.kind=="live":
+            pair=local_pairs(item).get(normalized(Path(f.path).parent))
+            targets=pair or [f]
+        else:
+            targets=[f]
+        self.remove_files(targets)
+
     def remove_files(self,targets):
         if self.parent().job or self.parent().loading:
             QMessageBox.information(self,"暂时无法删除","图库正在刷新，请稍后重试。")
             return
         try:
             request=inspect_removal(self.catalog,self.current,targets)
+            self.end_hold()
+            self.cue_timer.stop()
+            self.reset_timer.stop()
             self.player.pause()
             confirm=RecycleDialog(self,request)
             accepted=confirm.exec()
             confirm.deleteLater()
             if not accepted:
                 return
+            self.want_video=False
+            self.awaiting_frame=False
             self.player.stop()
             self.player.setSource(QUrl())
             replacement,failure=execute_removal(self.catalog,request)
@@ -312,17 +353,22 @@ class Viewer(QDialog):
 
     def load(self,rapid=False):
         self.end_hold()
+        self.cue_timer.stop()
+        self.reset_timer.stop()
         self.decode_timer.stop()
         self.ahead.stop()
+        self.want_video=False
+        self.awaiting_frame=False
         if not self.player.source().isEmpty():
             self.player.stop()
             self.player.setSource(QUrl())
         item=self.current
         f=item.main
-        photo=f.kind=="photo" and f.available
-        image=self.photos.select(f if photo else None)
+        media_preview=f.kind in ("photo","video") and f.available
+        self.picture.allow_zoom=(item.kind!="video")
+        image=self.photos.select(f if media_preview else None)
         self.full_quality=image is not None
-        if photo and not self.full_quality:
+        if media_preview and not self.full_quality:
             image=self.thumbnail(f)
             if rapid:
                 self.decode_timer.start(75)
@@ -332,8 +378,11 @@ class Viewer(QDialog):
             self.picture.load(QPixmap.fromImage(image))
         else:
             self.picture.scene().clear()
-        self.show_photo()
-        if self.full_quality:
+        if item.kind=="video":
+            self.show_poster()
+        else:
+            self.show_photo()
+        if self.full_quality and f.kind=="photo":
             self.ahead.start(100)
         self.title.setText(Path(f.path).name)
         self.title.setToolTip(f.path)
@@ -350,82 +399,200 @@ class Viewer(QDialog):
             self.show_message("文件缺失" if f.missing else "来源离线")
         elif item.kind=="video":
             self.start_movie()
-        elif not photo:
+        elif item.kind=="live" and item.parts[-1].available and self.prefs.get("live_preload",True):
+            self.cue_timer.start(100)
+        elif not media_preview:
             self.show_message("关联附件")
+
+    def _switch_stack(self,widget):
+        if self.stack.currentWidget() is not widget:
+            self.stack.setCurrentWidget(widget)
+
+    def _reveal_video(self):
+        self.awaiting_frame=False
+        self.photo_controls.hide()
+        self.video_controls.show()
+        self._switch_stack(self.video)
 
     def show_message(self,text):
         self.message.setText(text)
-        self.stack.setCurrentWidget(self.message)
+        self._switch_stack(self.message)
+
+    def show_poster(self):
+        self.want_video=False
+        self.awaiting_frame=False
+        self.photo_controls.hide()
+        self.video_controls.show()
+        if self.picture.scene().items():
+            self._switch_stack(self.picture)
+        else:
+            self.show_message("正在载入…" if self.current.main.available else "视频暂不可用")
 
     def show_photo(self):
+        self.want_video=False
+        self.awaiting_frame=False
         self.video_controls.hide()
         self.photo_controls.setVisible(True)
         self.live.setText(" 实况")
         if self.picture.scene().items():
-            self.stack.setCurrentWidget(self.picture)
+            self._switch_stack(self.picture)
         else:
             self.show_message("正在载入…" if self.current.main.available else "静图暂不可用")
 
     def loaded(self,image,error):
         self.decode_timer.stop()
         if image is None:
+            if self.current.main.kind=="video":
+                return
             self.picture.scene().clear()
-            if self.stack.currentWidget()!=self.video:
+            if self.stack.currentWidget() is not self.video:
                 self.show_message(f"无法预览此照片\n{error}")
             return
         self.full_quality=True
         self.picture.load(QPixmap.fromImage(image),refine=bool(self.picture.scene().items()))
-        if self.stack.currentWidget()!=self.video:
-            self.stack.setCurrentWidget(self.picture)
-        self.ahead.start(100)
+        if (self.stack.currentWidget() is self.picture
+                or (self.stack.currentWidget() is self.message and self.message.text()=="正在载入…")):
+            self._switch_stack(self.picture)
+        if self.current.main.kind=="photo":
+            self.ahead.start(100)
+
+    def cue_live(self):
+        if self.closing or not self.items or self.current.kind!="live" or self.want_video:
+            return
+        f=self.current.parts[-1]
+        if not f.available:
+            return
+        try:
+            f.verify()
+        except OSError:
+            return
+        url=QUrl.fromLocalFile(f.path)
+        if self.player.source()!=url:
+            self.player.setSource(url)
+            self.player.pause()
+
+    def reset_player(self):
+        if self.closing or not self.items or self.want_video or not self.player.source().isValid():
+            return
+        if self.player.error()==QMediaPlayer.Error.NoError:
+            self.player.setPosition(0)
+            self.player.pause()
 
     def start_movie(self):
+        self.cue_timer.stop()
+        self.reset_timer.stop()
         f=self.current.parts[-1]
         try:
             f.verify()
         except OSError as exc:
+            self.want_video=False
+            self.awaiting_frame=False
             self.show_message(f"视频不可用，请重新扫描来源\n{exc}")
             return
         self.live.setText(" 返回静图")
-        self.stack.setCurrentWidget(self.video)
-        self.photo_controls.hide()
-        self.video_controls.show()
+        if self.current.kind=="video":
+            self.photo_controls.hide()
+            self.video_controls.show()
+        # Keep the still/poster frame visible until a valid decoded frame arrives
+        # so neither Live Photos nor videos flash black on startup.
+        self.want_video=True
+        self.awaiting_frame=True
+        self.start_frame_seq=self.frame_seq
         url=QUrl.fromLocalFile(f.path)
-        if self.player.source()!=url:
+        if self.player.source()!=url or self.player.error()!=QMediaPlayer.Error.NoError:
+            if self.player.source()==url:
+                self.player.setSource(QUrl())
             self.player.setSource(url)
-        else:
+        elif self.player.mediaStatus()==QMediaPlayer.MediaStatus.EndOfMedia or self.player.position()>0:
             self.player.setPosition(0)
         self.player.play()
 
+    def seek_video(self,pos):
+        if not self.items or self.current.kind!="video" or not self.player.source().isValid():
+            return
+        self.reset_timer.stop()
+        self.player.setPosition(pos)
+        if pos>0 and self.stack.currentWidget() is not self.video:
+            self.want_video=True
+            self.awaiting_frame=True
+            self.start_frame_seq=self.frame_seq
+
+    def on_video_frame(self,frame):
+        if self.closing or not self.items:
+            return
+        if frame.isValid():
+            self.frame_seq+=1
+            if (self.want_video and self.stack.currentWidget() is not self.video
+                    and ((self.awaiting_frame and self.frame_seq>self.start_frame_seq)
+                         or (not self.awaiting_frame and self.player.isPlaying()))):
+                self._reveal_video()
+        elif self.stack.currentWidget() is self.video:
+            # Only treat an invalid frame as end-of-stream when actually near the end
+            # or stopped; otherwise a transient decode flush would freeze on the poster
+            # while audio continues playing.
+            dur=self.player.duration()
+            pos=self.player.position()
+            stopped=self.player.playbackState()==QMediaPlayer.PlaybackState.StoppedState
+            if stopped or (dur>0 and pos>=max(0,dur-500)):
+                if self.current.kind=="live":
+                    self.show_photo()
+                elif self.current.kind=="video":
+                    self.show_poster()
+
     def toggle_live(self):
-        if self.stack.currentWidget()==self.video:
-            self.player.stop()
+        if self.want_video or self.stack.currentWidget() is self.video:
             self.show_photo()
+            self.reset_timer.start(0)
         else:
             self.start_movie()
 
     def toggle_video(self):
         if self.player.isPlaying():
             self.player.pause()
-        else:
-            self.player.play()
+            return
+        if not self.items or not self.current.parts[-1].available:
+            return
+        self.reset_timer.stop()
+        if not self.player.source().isValid():
+            self.start_movie()
+            return
+        if self.stack.currentWidget() is not self.video:
+            self.want_video=True
+            self.awaiting_frame=True
+            self.start_frame_seq=self.frame_seq
+        if self.player.mediaStatus()==QMediaPlayer.MediaStatus.EndOfMedia:
+            self.player.setPosition(0)
+        self.player.play()
 
     def failed(self,_code,reason):
-        if not self.closing and self.player.source().isValid():
+        if not self.closing and self.want_video and self.player.source().isValid():
+            self.want_video=False
+            self.awaiting_frame=False
             self.show_message("无法播放这段视频\n"+reason)
 
     def play_state(self,*args):
         self.play.setIcon(icon("pause" if self.player.isPlaying() else "play","white"))
 
     def status(self,status):
-        if status==QMediaPlayer.MediaStatus.EndOfMedia and self.items and self.current.kind=="live":
-            self.show_photo()
+        if status==QMediaPlayer.MediaStatus.EndOfMedia and self.items and not self.closing:
+            if self.current.kind=="live":
+                self.show_photo()
+                self.reset_timer.start(0)
+            elif self.current.kind=="video":
+                self.show_poster()
+                self.reset_timer.start(0)
+                if not self.scrub.isSliderDown():
+                    self.scrub.setValue(0)
+                self.time.setText("00:00 / "+media.elapsed(self.player.duration()//1000))
 
     def duration(self,d):
         self.scrub.setRange(0,max(0,d))
         self.position(self.player.position())
 
     def position(self,t):
+        if (self.want_video and self.awaiting_frame and t>0
+                and self.video.videoSink().videoFrame().isValid()):
+            self._reveal_video()
         if not self.scrub.isSliderDown():
             self.scrub.setValue(t)
         self.time.setText(media.elapsed(t//1000)+" / "+media.elapsed(self.player.duration()//1000))
@@ -506,8 +673,8 @@ class Viewer(QDialog):
             self.holding=None
             if self.mouseGrabber() is self:
                 self.releaseMouse()
-            self.player.stop()
             self.show_photo()
+            self.reset_timer.start(0)
 
     def keyPressEvent(self,e):
         if e.key()==Qt.Key_Space:
@@ -519,6 +686,10 @@ class Viewer(QDialog):
                 self.start_movie()
             elif self.current.kind=="video":
                 self.toggle_video()
+        elif e.key()==Qt.Key_Delete:
+            if e.isAutoRepeat():
+                return
+            self.delete_current()
         elif e.key() in (Qt.Key_Left,Qt.Key_Right):
             self.move_by(1 if e.key()==Qt.Key_Right else -1)
         elif e.key()==Qt.Key_F11:
@@ -536,6 +707,8 @@ class Viewer(QDialog):
 
     def done(self,result):
         self.closing=True
+        self.cue_timer.stop()
+        self.reset_timer.stop()
         self.end_hold()
         self.decode_timer.stop()
         self.ahead.stop()

@@ -11,9 +11,9 @@ from PySide6.QtWidgets import (QDialog,QProgressBar,QFileDialog,QLineEdit,QPushB
     QTableView,QAbstractItemView,QHeaderView,QCheckBox,QMessageBox,QListWidget,QListWidgetItem,
     QDateTimeEdit,QSpinBox,QFormLayout,QLabel,QSizePolicy)
 
-from . import media,archive
+from . import media,archive,style
 from .library import Control,Stopped
-from .style import label,button,panel,layout,line,ACCENT,MUTED
+from .style import label,button,panel,layout,line
 
 
 def reveal(folder):
@@ -273,7 +273,7 @@ class ArchiveRows(QAbstractTableModel):
         if role==Qt.ToolTipRole:
             return "\n".join(str(c.source.path)+" → "+str(c.dest) for c in entry.copies) or entry.item.main.path+"\n"+entry.reason
         if role==Qt.ForegroundRole and index.column()==0:
-            return QColor("#935718" if entry.reason or entry.partial else ACCENT)
+            return QColor(style.palette()["note_fg"] if entry.reason or entry.partial else style.palette()["accent_text"])
         if role!=Qt.DisplayRole:
             return None
         c=index.column()
