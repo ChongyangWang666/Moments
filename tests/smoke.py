@@ -278,7 +278,12 @@ def run(app):
             assert load_settings(catalog.folder)["decode"]=="software"
             assert settings_dlg.restart_note.isVisible()
             shot(settings_dlg,"settings-playback")
+            settings_dlg.show_page(2)
+            assert settings_dlg.pages.currentIndex()==2
+            shot(settings_dlg,"settings-help-dark")
             settings_dlg.choose_theme("sky")
+            shot(settings_dlg,"settings-help")
+            settings_dlg.show_page(0)
             settings_dlg.inspector_check.setChecked(True)
             settings_dlg.decode_box.setCurrentIndex(0)
             settings_dlg.accept()

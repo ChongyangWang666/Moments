@@ -25,7 +25,7 @@ uv pip install --python .win\Scripts\python.exe -r requirements.txt
 
 详情页“拍摄地点”与搜索框默认支持完全离线的逆地理编码（moments/geocoder.py），保留原始经纬度作为辅助显示。中国省/市/区县边界由 GeoToolCN（MIT，边界数据源自阿里云 DataV.GeoAtlas / 高德开放平台，仅限学习交流使用）提供；台湾市县与海外城市回退使用 GeoNames cities15000 子集（moments/data/world_cities.sqlite3，CC-BY 4.0，鸣谢 https://www.geonames.org/）。
 
-0.2.4 新增“iCloud 盘点”窗口（moments/icloud.py、moments/icloud_dialog.py）：支持检测或手动确认 Windows 版 iCloud 照片同步目录（以及 iCloud.com 手动下载批次），仅读取文件属性与 Windows Cloud Files 占位元数据（不登录 Apple 账户、不偷偷下载正文、不为占位生成缩略图或哈希）；独立展示“iCloud 状态 / 其他本地来源副本 / 指定归档目录状态”三类结果与按月汇总；支持按月份（含日期未知）、媒体类型、容量上限和比对状态创建持久化下载批次，优先通过 cldapi.dll（CfSetPinState / CfHydratePlaceholder）交给官方客户端获取，不支持时引导到资源管理器手动下载，并支持中断续做与复查。无新增第三方依赖。
+0.2.4 新增“iCloud 盘点”窗口（moments/icloud.py、moments/icloud_dialog.py）：支持检测或手动确认 Windows 版 iCloud 照片同步目录（以及 iCloud.com 手动下载批次），仅读取文件属性与 Windows Cloud Files 占位元数据（不登录 Apple 账户、不偷偷下载正文、不为占位生成缩略图或哈希）；独立展示“iCloud 状态 / 其他本地来源副本 / 指定归档目录状态”三类结果与按月汇总；支持按月份（含日期未知）、媒体类型、容量上限和比对状态创建持久化下载批次，优先通过 cldapi.dll（CfSetPinState / CfHydratePlaceholder）交给官方客户端获取，不支持时引导到资源管理器手动下载，并支持中断续做与复查。同时在“设置 → 使用帮助”中补充 privacy.apple.com 官方导出、iCloud.com 网页下载“未修改的原片”及 Windows 版 iCloud 三种方式的对比说明。无新增第三方依赖。
 
 ## 测试与数据
 
