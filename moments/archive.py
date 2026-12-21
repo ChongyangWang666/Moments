@@ -68,6 +68,11 @@ def safe_folder(catalog: Catalog, path, base=None):
         return actual
     with catalog.db() as db:
         sources = db.execute("SELECT root,archive FROM sources").fetchall()
+        sync_roots = db.execute("SELECT root FROM icloud_roots WHERE mode='sync' AND enabled=1").fetchall()
+    for sr in sync_roots:
+        sroot = Path(sr["root"]).resolve()
+        if within(actual, sroot) or within(sroot, actual):
+            raise ValueError("不能将 iCloud 照片同步目录作为归档目标")
     for source in sources:
         root = Path(source["root"]).resolve()
         if source["archive"] and root==actual:

@@ -281,6 +281,38 @@ CREATE TABLE IF NOT EXISTS memberships(file INTEGER,label INTEGER,PRIMARY KEY(fi
 CREATE TABLE IF NOT EXISTS adjustments(id INTEGER PRIMARY KEY, changes TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS receipts(file INTEGER, modified INTEGER, dest TEXT, sha TEXT,
  stamp TEXT, PRIMARY KEY(file,modified,dest));
+CREATE TABLE IF NOT EXISTS icloud_roots(
+ id INTEGER PRIMARY KEY, root TEXT NOT NULL, key TEXT UNIQUE,
+ mode TEXT NOT NULL DEFAULT 'sync', enabled INTEGER DEFAULT 1,
+ checked TEXT DEFAULT '', status TEXT DEFAULT '未盘点',
+ total INTEGER DEFAULT 0, cloud_only INTEGER DEFAULT 0,
+ downloading INTEGER DEFAULT 0, downloaded INTEGER DEFAULT 0,
+ pinned INTEGER DEFAULT 0, unknown INTEGER DEFAULT 0,
+ note TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS icloud_entries(
+ id INTEGER PRIMARY KEY, root_id INTEGER NOT NULL, path TEXT NOT NULL, key TEXT UNIQUE,
+ rel TEXT DEFAULT '', name TEXT DEFAULT '', stem TEXT DEFAULT '', kind TEXT NOT NULL,
+ size INTEGER, modified INTEGER, month TEXT DEFAULT '',
+ date_taken TEXT DEFAULT '', date_source TEXT DEFAULT '',
+ cloud_state TEXT DEFAULT 'unknown', attrs INTEGER DEFAULT 0, reparse_tag INTEGER DEFAULT 0,
+ on_disk INTEGER DEFAULT -1, pin_state INTEGER DEFAULT 0,
+ sha TEXT DEFAULT '', cid TEXT DEFAULT '',
+ local_status TEXT DEFAULT 'insufficient', local_detail TEXT DEFAULT '', local_file_id INTEGER DEFAULT 0,
+ archive_status TEXT DEFAULT 'unset', archive_detail TEXT DEFAULT '',
+ error TEXT DEFAULT '', seen INTEGER DEFAULT 0);
+CREATE INDEX IF NOT EXISTS icloud_entry_root ON icloud_entries(root_id);
+CREATE INDEX IF NOT EXISTS icloud_entry_month ON icloud_entries(month);
+CREATE TABLE IF NOT EXISTS icloud_batches(
+ id INTEGER PRIMARY KEY, created TEXT NOT NULL, updated TEXT NOT NULL,
+ name TEXT NOT NULL, root_id INTEGER NOT NULL,
+ filter_desc TEXT DEFAULT '', method TEXT DEFAULT 'hydrate',
+ target_archive TEXT DEFAULT '', status TEXT DEFAULT 'ready',
+ total_count INTEGER DEFAULT 0, total_bytes INTEGER DEFAULT 0,
+ unknown_size INTEGER DEFAULT 0, note TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS icloud_batch_items(
+ batch_id INTEGER NOT NULL, entry_id INTEGER NOT NULL,
+ state TEXT NOT NULL DEFAULT 'pending', error TEXT DEFAULT '',
+ updated TEXT DEFAULT '', PRIMARY KEY(batch_id, entry_id));
 """
 
 

@@ -8,7 +8,7 @@ from PySide6.QtGui import QFontDatabase,QWheelEvent,QKeyEvent
 from PySide6.QtCore import Qt,QPoint,QTimer,QPointF,QRect,QEvent
 from PySide6.QtWidgets import QPushButton
 from PySide6.QtTest import QTest
-from moments.library import Catalog
+from moments.library import Catalog,Control
 from moments.window import Window
 from moments.dialogs import ArchiveDialog,TimeDialog,SourceDialog
 from moments.viewer import Viewer
@@ -18,7 +18,8 @@ from moments import viewer as viewer_module
 from moments.inspector import RecycleDialog
 from moments.recycle import inspect_removal
 from moments.settings import SettingsDialog,load_settings
-from moments import style
+from moments.icloud_dialog import ICloudDialog
+from moments import icloud,style
 from tests.sample import fixture
 
 
@@ -299,6 +300,37 @@ def run(app):
             win.search.clear()
             win.filter()
             gps_item.main.gps=""
+            # Verify iCloud inventory dialog (empty state, populated inventory, month summary, and batch tabs).
+            icloud_dlg=ICloudDialog(win,catalog)
+            icloud_dlg.show()
+            assert icloud_dlg.stat_cards["cloud"][0].text()=="未接入"
+            shot(icloud_dlg,"icloud-empty")
+            sync_sample=root/"icloud_sample"
+            sync_sample.mkdir()
+            (sync_sample/"20241001_cloud.jpg").write_bytes(b"C"*2048)
+            (sync_sample/"nodate_clip.mov").write_bytes(b"V"*4096)
+            rid=icloud.add_root(catalog,sync_sample,mode="sync")
+            import os
+            def fake_probe(path):
+                st=os.lstat(path)
+                return dict(size=st.st_size,modified=st.st_mtime_ns,attrs=0,reparse_tag=0,on_disk=0,pin_state=0,cloud_state="cloud_only",error="")
+            icloud.inventory(catalog,Control(),{rid},probe_fn=fake_probe)
+            icloud_dlg.reload_state()
+            assert icloud_dlg.inv_model.rowCount()==2
+            shot(icloud_dlg,"icloud-inventory")
+            icloud_dlg.tabs.setCurrentIndex(1)
+            assert icloud_dlg.month_model.rowCount()==2
+            shot(icloud_dlg,"icloud-months")
+            icloud_dlg.tabs.setCurrentIndex(0)
+            icloud_dlg.select_all_visible()
+            bid=icloud.create_batch(catalog,rid,[r["id"] for r in icloud_dlg.inv_model.rows],name="测试批次")
+            icloud_dlg.current_batch_id=bid
+            icloud_dlg.reload_batches()
+            icloud_dlg.tabs.setCurrentIndex(2)
+            assert icloud_dlg.batch_item_model.rowCount()==2
+            shot(icloud_dlg,"icloud-batches")
+            icloud_dlg.reject()
+            icloud_dlg.deleteLater()
             win.scan()
             wait(lambda:not win.job and not win.loading)
             dest=root/"out"

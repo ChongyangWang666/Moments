@@ -10,6 +10,7 @@ from . import VERSION,geocoder,style
 from .style import layout,panel,button,label,line,BrandMark,icon,WelcomeArt,FilterBox
 from .timeline import Timeline
 from .dialogs import (Task,SourceDialog,TimeDialog,ArchiveDialog,progress,confirm,warn,reveal)
+from .icloud_dialog import ICloudDialog
 from .settings import SettingsDialog,load_settings
 from .viewer import Viewer
 
@@ -69,6 +70,8 @@ class Window(QMainWindow):
         left.addWidget(line())
         self.settings_btn=button("  设置",self.open_settings,"settings","nav","外观配色、播放与偏好设置 · Ctrl+,")
         left.addWidget(self.settings_btn)
+        self.icloud_btn=button("  iCloud 盘点",self.open_icloud,"cloud","nav","查看云端可见状态、与本地比对并分批下载")
+        left.addWidget(self.icloud_btn)
         self.source_btn=button("管理来源",self.manage,"source","nav")
         left.addWidget(self.source_btn)
         self.archive_button=button("归档",self.archive,"archive","primary","按拍摄年月复制，保留原件并自动关联归档目录")
@@ -244,6 +247,18 @@ class Window(QMainWindow):
         dlg.exec()
         dlg.deleteLater()
 
+    def open_icloud(self):
+        if self.busy():
+            return
+        dlg=ICloudDialog(self,self.catalog)
+        dlg.libraryChanged.connect(self._on_icloud_library_changed)
+        dlg.exec()
+        dlg.deleteLater()
+
+    def _on_icloud_library_changed(self):
+        self.update_sources()
+        self.reload()
+
     def apply_settings(self,new_settings):
         old_theme=self.settings.get("theme")
         self.settings=dict(new_settings)
@@ -254,6 +269,8 @@ class Window(QMainWindow):
             self.search_action.setIcon(icon("search",style.MUTED))
             self.grid.refresh_theme()
             for dlg in self.findChildren(SettingsDialog):
+                dlg.refresh_theme()
+            for dlg in self.findChildren(ICloudDialog):
                 dlg.refresh_theme()
 
     def navigate(self,tab):
@@ -607,6 +624,7 @@ class Window(QMainWindow):
     def more(self):
         menu=QMenu(self)
         menu.addAction("设置…\tCtrl+,",self.open_settings)
+        menu.addAction("iCloud 盘点与分批下载…",self.open_icloud)
         menu.addSeparator()
         menu.addAction("管理照片来源",self.manage)
         menu.addAction("撤销上次校时",self.undo)
@@ -660,7 +678,7 @@ class Window(QMainWindow):
             "3   单击选中，Ctrl 多选，Shift 连选，Esc 清空。右键看详情、校时、管理实况。选中一张照片和一个视频可手动配对。按 Ctrl+, 打开设置切换配色与解码方式。\n\n"
             "4   按年月归档默认使用已选项目，未选择时使用当前筛选结果。预览后确认才复制。日期未知、实况缺件默认暂缓。\n\n"
             "5   归档目录会自动加入来源。详情中可逐份移入回收站。外部删除全部副本后，刷新可在“缺失文件”中查看。\n\n"
-            "图库记录和缓存保存在本机。此版本不连接 iCloud。")
+            "图库记录和缓存保存在本机。iCloud 盘点不登录 Apple 账户，仅读取本机可见目录状态。")
 
     def closeEvent(self,event):
         if self.job or self.loading:

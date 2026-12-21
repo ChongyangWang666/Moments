@@ -15,7 +15,7 @@ uv pip install --python .win\Scripts\python.exe -r requirements.txt
 .\build.ps1
 ~~~
 
-当前版本为 0.2.3。构建结果原地更新到固定的 release/Moments 目录，不会覆盖其中的 data 图库；同时生成不含个人数据的 Moments-0.2.3-win-x64.zip（解压目录为 Moments-0.2.3）。使用独立 CPython 运行库与 Windows 启动器，避免每次启动解压大型媒体组件。构建需要标准 CPython 3.12 的 pythonw.exe、DLLs、Lib 和系统 .NET Framework 的 csc.exe。程序不启动本地服务。
+当前版本为 0.2.4。构建结果原地更新到固定的 release/Moments 目录，不会覆盖其中的 data 图库；同时生成不含个人数据的 Moments-0.2.4-win-x64.zip（解压目录为 Moments-0.2.4）。使用独立 CPython 运行库与 Windows 启动器，避免每次启动解压大型媒体组件。构建需要标准 CPython 3.12 的 pythonw.exe、DLLs、Lib 和系统 .NET Framework 的 csc.exe。程序不启动本地服务。
 
 查看器中滚轮上下翻页，Ctrl + 滚轮缩放，右侧详情区域独立滚动。主界面使用浅蓝配色与微软雅黑 UI。
 
@@ -24,6 +24,8 @@ uv pip install --python .win\Scripts\python.exe -r requirements.txt
 0.2.3 优化了实况与视频播放衔接（先显示静图或视频首帧，待首帧解码就绪后再切入播放，避免黑屏闪烁；视频播放结束后回到首帧并重置进度；避免播放中途瞬态无效帧导致画面定格），在查看器中支持按 Delete 弹出回收站确认框（Enter 确认，Esc 取消，实况同目录成对删除），新增“设置”窗口（6 套浅/深色配色即时切换、硬件/软件视频解码切换及查看器偏好，保存于 data/settings.json），并将本地构建改为原地更新 release/Moments 以长期复用旁边的 data 图库。
 
 详情页“拍摄地点”与搜索框默认支持完全离线的逆地理编码（moments/geocoder.py），保留原始经纬度作为辅助显示。中国省/市/区县边界由 GeoToolCN（MIT，边界数据源自阿里云 DataV.GeoAtlas / 高德开放平台，仅限学习交流使用）提供；台湾市县与海外城市回退使用 GeoNames cities15000 子集（moments/data/world_cities.sqlite3，CC-BY 4.0，鸣谢 https://www.geonames.org/）。
+
+0.2.4 新增“iCloud 盘点”窗口（moments/icloud.py、moments/icloud_dialog.py）：支持检测或手动确认 Windows 版 iCloud 照片同步目录（以及 iCloud.com 手动下载批次），仅读取文件属性与 Windows Cloud Files 占位元数据（不登录 Apple 账户、不偷偷下载正文、不为占位生成缩略图或哈希）；独立展示“iCloud 状态 / 其他本地来源副本 / 指定归档目录状态”三类结果与按月汇总；支持按月份（含日期未知）、媒体类型、容量上限和比对状态创建持久化下载批次，优先通过 cldapi.dll（CfSetPinState / CfHydratePlaceholder）交给官方客户端获取，不支持时引导到资源管理器手动下载，并支持中断续做与复查。无新增第三方依赖。
 
 ## 测试与数据
 
@@ -35,4 +37,4 @@ uv pip install --python .win\Scripts\python.exe -r requirements.txt
 
 迁移便携版时，退出程序后连同 data 一起复制整个文件夹。原片独立保存，盘符或路径变化后在“管理来源”中重新定位。外部删除全部副本会进入“缺失文件”，离线磁盘单独标记。通过 moments/recycle.py 发起的删除需要逐个位置确认，使用系统回收站，失败不会改为永久删除。测试通过在隔离目录内改名模拟回收和恢复。
 
-未启用持续监听，运行期间接入硬盘或从回收站恢复文件后按 F5。归档校验后自动关联整个目标文件夹。断电后可重新预览和核对，无法在文件字节中间续传。未接入 iCloud 在线图库。
+未启用持续监听，运行期间接入硬盘或从回收站恢复文件后按 F5。归档校验后自动关联整个目标文件夹。断电后可重新预览和核对，无法在文件字节中间续传。iCloud 盘点仅使用本机可见目录与 Windows Cloud Files 状态，不登录 Apple 账户，也不会将未下载占位混入本地时间线。
