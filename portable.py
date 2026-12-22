@@ -58,13 +58,13 @@ with zipfile.ZipFile(zip_path,"w",compression=zipfile.ZIP_DEFLATED) as z:
 pth=out/"python312._pth"
 track(pth)
 pth.write_text("python312.zip\n.\n",encoding="ascii")
-for pkg in ["av","av.libs","pillow_heif","PIL","shiboken6","GeoToolCN"]:
+for pkg in ["av","av.libs","pillow_heif","PIL","shiboken6","GeoToolCN","segno"]:
     tree(site/pkg,out/pkg)
 for s in ("*.dll","_pillow_heif*.pyd"):
     for f in site.glob(s):
         copy(f,out/f.name)
 for p in site.glob("*.dist-info"):
-    if p.name.lower().startswith(("pillow","av-","pyside","shiboken","geotool")):
+    if p.name.lower().startswith(("pillow","av-","pyside","shiboken","geotool","segno")):
         tree(p,out/p.name)
 for f in qt.glob("*.py"):
     copy(f,out/"PySide6"/f.name)

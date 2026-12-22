@@ -11,6 +11,7 @@ from .style import layout,panel,button,label,line,BrandMark,icon,WelcomeArt,Filt
 from .timeline import Timeline
 from .dialogs import (Task,SourceDialog,TimeDialog,ArchiveDialog,progress,confirm,warn,reveal)
 from .icloud_dialog import ICloudDialog
+from .transfer_dialog import TransferDialog
 from .settings import SettingsDialog,load_settings
 from .viewer import Viewer
 
@@ -72,6 +73,8 @@ class Window(QMainWindow):
         left.addWidget(self.settings_btn)
         self.icloud_btn=button("  iCloud 盘点",self.open_icloud,"cloud","nav","查看云端可见状态、与本地比对并分批下载")
         left.addWidget(self.icloud_btn)
+        self.transfer_btn=button("  手机传图",self.open_transfer,"phone","nav","临时局域网扫码接收手机照片与视频，关窗即关闭")
+        left.addWidget(self.transfer_btn)
         self.source_btn=button("管理来源",self.manage,"source","nav")
         left.addWidget(self.source_btn)
         self.archive_button=button("归档",self.archive,"archive","primary","按拍摄年月复制，保留原件并自动关联归档目录")
@@ -255,6 +258,14 @@ class Window(QMainWindow):
         dlg.exec()
         dlg.deleteLater()
 
+    def open_transfer(self):
+        if self.busy():
+            return
+        dlg=TransferDialog(self,self.catalog)
+        dlg.libraryChanged.connect(self._on_icloud_library_changed)
+        dlg.exec()
+        dlg.deleteLater()
+
     def _on_icloud_library_changed(self):
         self.update_sources()
         self.reload()
@@ -271,6 +282,8 @@ class Window(QMainWindow):
             for dlg in self.findChildren(SettingsDialog):
                 dlg.refresh_theme()
             for dlg in self.findChildren(ICloudDialog):
+                dlg.refresh_theme()
+            for dlg in self.findChildren(TransferDialog):
                 dlg.refresh_theme()
 
     def navigate(self,tab):
@@ -625,6 +638,7 @@ class Window(QMainWindow):
         menu=QMenu(self)
         menu.addAction("设置…\tCtrl+,",self.open_settings)
         menu.addAction("iCloud 盘点与分批下载…",self.open_icloud)
+        menu.addAction("手机传图（无线导入）…",self.open_transfer)
         menu.addSeparator()
         menu.addAction("管理照片来源",self.manage)
         menu.addAction("撤销上次校时",self.undo)

@@ -19,7 +19,8 @@ from moments.inspector import RecycleDialog
 from moments.recycle import inspect_removal
 from moments.settings import SettingsDialog,load_settings
 from moments.icloud_dialog import ICloudDialog
-from moments import icloud,style
+from moments.transfer_dialog import TransferDialog
+from moments import icloud,style,transfer
 from tests.sample import fixture
 
 
@@ -336,6 +337,27 @@ def run(app):
             shot(icloud_dlg,"icloud-batches")
             icloud_dlg.reject()
             icloud_dlg.deleteLater()
+            # Verify LAN transfer dialog starts cleanly on loopback, renders QR code, and stops on close.
+            recv_dir=root/"phone_recv"
+            recv_dir.mkdir()
+            tdlg=TransferDialog(win,catalog)
+            tdlg.receive_dir=str(recv_dir)
+            tdlg.dir_edit.setText(str(recv_dir))
+            tdlg.open_dir_btn.setEnabled(True)
+            tdlg.show()
+            tdlg.start_session()
+            assert tdlg.session and not tdlg.session.stopped
+            assert not tdlg.qr_label.pixmap().isNull()
+            shot(tdlg,"transfer-light")
+            style.theme(app,"charcoal")
+            tdlg.refresh_theme()
+            shot(tdlg,"transfer-dark")
+            style.theme(app,"sky")
+            tdlg.refresh_theme()
+            sess=tdlg.session
+            tdlg.reject()
+            assert sess.stopped
+            tdlg.deleteLater()
             win.scan()
             wait(lambda:not win.job and not win.loading)
             dest=root/"out"
