@@ -230,8 +230,29 @@ def group_files(files, aliases=None):
             elif -1 not in decisions:
                 item.warning = "缺动态片段" if item.kind=="photo" else "缺静图"
     for matches in cids.values():
-        if len(matches) == 2 and not any(m.id in blocked for m in matches):
+        if any(m.id in blocked for m in matches):
+            continue
+        if len(matches) == 2:
             pair(*matches)
+            continue
+        # Offline unhashed copies can temporarily split the same ContentIdentifier into >2 items.
+        # Pair uniquely matching (availability, missing, stem) groups when online items do not conflict.
+        online_photos = [m for m in matches if m.available and m.kind == "photo"]
+        online_videos = [m for m in matches if m.available and m.kind == "video"]
+        if len(online_photos) > 1 or len(online_videos) > 1:
+            continue
+        by_local = defaultdict(list)
+        for m in matches:
+            for fl in m.files:
+                by_local[(bool(m.available), bool(m.missing), fl.stem)].append(m)
+        for group in by_local.values():
+            uniq = list({m.id: m for m in group}.values())
+            if len(uniq) == 2 and {m.kind for m in uniq} == {"photo", "video"}:
+                if len({(bool(m.available), bool(m.missing)) for m in uniq}) == 1:
+                    pair(*uniq)
+        if (len(online_photos) == 1 and len(online_videos) == 1
+                and online_photos[0].id not in paired and online_videos[0].id not in paired):
+            pair(online_photos[0], online_videos[0])
     out = []
     for item in primary.values():
         if item.kind != "live" and item.id in paired:
@@ -244,8 +265,8 @@ def group_files(files, aliases=None):
                           and o.kind != f.kind and (o.main.duration or f.duration) <= 10]
             if len(candidates) == 1:
                 other = candidates[0]
-                if f.cid and other.main.cid and f.cid != other.main.cid:
-                    item.warning = "实况标识冲突"
+                if f.cid and other.main.cid:
+                    item.warning = "实况标识冲突" if f.cid != other.main.cid else "配对待确认"
                 else:
                     item.candidate = other.id
                     item.warning = "疑似实况"

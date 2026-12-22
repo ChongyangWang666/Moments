@@ -292,6 +292,68 @@ class TestLibrary(unittest.TestCase):
         saved,=self.scan()
         self.assertTrue(saved.available and saved.kind=="live")
 
+    def test_live_pair_with_offline_unhashed_copy_and_online_conflict(self):
+        # Source 1 goes offline before ever computing SHA-256
+        off=self.root/"离线盘"
+        off.mkdir()
+        p1,m1=off/"IMG_4150.HEIC",off/"IMG_4150.MOV"
+        still(p1,cid=CID)
+        clip(m1,CID)
+        s1=self.cat.add_source(off)
+        self.cat.scan(self.ctrl,{s1})
+
+        # Source 2 arrives online with identical content and same ContentIdentifier
+        still(self.src/"IMG_4150.HEIC",cid=CID)
+        clip(self.src/"IMG_4150.MOV",CID)
+        self.cat.scan(self.ctrl,{self.sid})
+        with self.cat.db() as db:
+            db.execute("UPDATE sources SET status='离线' WHERE id=?",(s1,))
+            db.execute("UPDATE files SET available=0,sha='' WHERE source=?",(s1,))
+            db.execute("UPDATE files SET sha='hash_p' WHERE source=? AND kind='photo'",(self.sid,))
+            db.execute("UPDATE files SET sha='hash_v' WHERE source=? AND kind='video'",(self.sid,))
+        items=self.cat.all_items()
+        self.assertEqual(len(items),2)
+        online=[it for it in items if it.available]
+        offline=[it for it in items if not it.available]
+        self.assertEqual(len(online),1)
+        self.assertEqual((online[0].kind,online[0].warning,online[0].issue),("live","",""))
+        self.assertEqual(len(offline),1)
+        self.assertEqual((offline[0].kind,offline[0].issue),("live","来源离线"))
+
+        # Reconnecting source 1 clears fake hashes, rescans, and merges both copies into one Live Photo
+        with self.cat.db() as db:
+            db.execute("UPDATE sources SET status='在线' WHERE id=?",(s1,))
+            db.execute("UPDATE files SET sha='' WHERE source=?",(self.sid,))
+        merged,=self.scan()
+        self.assertEqual((merged.kind,merged.duplicates,merged.issue),("live",2,""))
+
+        # Two distinct online photo versions with the same CID must NOT auto-pair or say 疑似实况
+        alt=self.root/"编辑版"
+        alt.mkdir()
+        still(alt/"IMG_4150.HEIC",cid=CID,index=3)
+        self.cat.add_source(alt)
+        conflict_items=self.scan()
+        self.assertEqual(len(conflict_items),3)
+        self.assertTrue(all(it.warning=="配对待确认" for it in conflict_items))
+
+    def test_online_renamed_pair_with_offline_unhashed_copy(self):
+        off=self.root/"旧盘"
+        off.mkdir()
+        still(off/"IMG_9.HEIC",cid=CID)
+        clip(off/"IMG_9.MOV",CID)
+        s1=self.cat.add_source(off)
+        self.cat.scan(self.ctrl,{s1})
+        still(self.src/"new_photo.HEIC",cid=CID,index=2)
+        clip(self.src/"new_movie.MOV",CID,index=2)
+        self.cat.scan(self.ctrl,{self.sid})
+        with self.cat.db() as db:
+            db.execute("UPDATE sources SET status='离线' WHERE id=?",(s1,))
+            db.execute("UPDATE files SET available=0,sha='' WHERE source=?",(s1,))
+        items=self.cat.all_items()
+        online=[it for it in items if it.available]
+        self.assertEqual(len(online),1)
+        self.assertEqual((online[0].kind,online[0].issue),("live",""))
+
 
 if __name__=="__main__":
     unittest.main()
