@@ -6,12 +6,13 @@ from PySide6.QtGui import QAction,QKeySequence,QShortcut
 from PySide6.QtWidgets import (QMainWindow,QWidget,QScrollArea,QStackedWidget,QApplication,
     QLineEdit,QSlider,QMenu,QFileDialog,QInputDialog,QMessageBox,QProgressBar,QSizePolicy,QDialog)
 
-from . import VERSION,geocoder,style
+from . import VERSION,geocoder,smb,style
 from .style import layout,panel,button,label,line,BrandMark,icon,WelcomeArt,FilterBox
 from .timeline import Timeline
 from .dialogs import (Task,SourceDialog,TimeDialog,ArchiveDialog,progress,confirm,warn,reveal)
 from .icloud_dialog import ICloudDialog
-from .transfer_dialog import TransferDialog
+from .smb_dialog import SmbTransferDialog
+from .transfer_dialog import TransferChoiceDialog,TransferDialog
 from .settings import SettingsDialog,load_settings
 from .viewer import Viewer
 
@@ -193,6 +194,8 @@ class Window(QMainWindow):
         self.poll=QTimer(self)
         self.poll.setInterval(3800)
         self.poll.timeout.connect(self.interim)
+        if smb.load_session(self.catalog.folder) is not None:
+            self.status.setText("检测到上次未关闭的临时 SMB 共享，请点击“手机传图”一键清理。")
         if self.sources:
             self.startup_refresh=True
             self.stack.setCurrentWidget(self.tip)
@@ -261,7 +264,16 @@ class Window(QMainWindow):
     def open_transfer(self):
         if self.busy():
             return
-        dlg=TransferDialog(self,self.catalog)
+        picker=TransferChoiceDialog(self,self.catalog)
+        ok=picker.exec()
+        choice=picker.choice
+        picker.deleteLater()
+        if not ok or not choice:
+            return
+        if choice=="smb":
+            dlg=SmbTransferDialog(self,self.catalog)
+        else:
+            dlg=TransferDialog(self,self.catalog)
         dlg.libraryChanged.connect(self._on_icloud_library_changed)
         dlg.exec()
         dlg.deleteLater()
@@ -284,6 +296,10 @@ class Window(QMainWindow):
             for dlg in self.findChildren(ICloudDialog):
                 dlg.refresh_theme()
             for dlg in self.findChildren(TransferDialog):
+                dlg.refresh_theme()
+            for dlg in self.findChildren(TransferChoiceDialog):
+                dlg.refresh_theme()
+            for dlg in self.findChildren(SmbTransferDialog):
                 dlg.refresh_theme()
 
     def navigate(self,tab):

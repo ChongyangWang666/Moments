@@ -19,8 +19,9 @@ from moments.inspector import RecycleDialog
 from moments.recycle import inspect_removal
 from moments.settings import SettingsDialog,load_settings
 from moments.icloud_dialog import ICloudDialog
-from moments.transfer_dialog import TransferDialog
-from moments import icloud,style,transfer
+from moments.transfer_dialog import TransferChoiceDialog,TransferDialog
+from moments.smb_dialog import SmbTransferDialog
+from moments import icloud,smb,style,transfer
 from tests.sample import fixture
 
 
@@ -358,6 +359,40 @@ def run(app):
             tdlg.reject()
             assert sess.stopped
             tdlg.deleteLater()
+            # Verify TransferChoiceDialog and SmbTransferDialog (including leftover warning state) render cleanly.
+            choice_dlg=TransferChoiceDialog(win,catalog)
+            choice_dlg.show()
+            shot(choice_dlg,"transfer-choice-light")
+            style.theme(app,"charcoal")
+            choice_dlg.refresh_theme()
+            shot(choice_dlg,"transfer-choice-dark")
+            style.theme(app,"sky")
+            choice_dlg.refresh_theme()
+            choice_dlg.reject()
+            choice_dlg.deleteLater()
+            fake_state=smb.SmbState(share_name="Moments-AB12",path=str(recv_dir),username="Moments_XY34",
+                                    created_user=True,ip="192.168.1.9",started_at="2026-12-22 21:50:00",
+                                    network_category="Private")
+            smb.save_session(catalog.folder,fake_state)
+            choice_left=TransferChoiceDialog(win,catalog)
+            choice_left.show()
+            shot(choice_left,"transfer-choice-leftover")
+            choice_left.reject()
+            choice_left.deleteLater()
+            sdlg=SmbTransferDialog(win,catalog,network_fn=lambda:("Private","专用网络（Wi-Fi）"))
+            sdlg.show()
+            assert sdlg.leftover_bar.isVisible()
+            shot(sdlg,"smb-leftover")
+            style.theme(app,"charcoal")
+            sdlg.refresh_theme()
+            shot(sdlg,"smb-dark")
+            style.theme(app,"sky")
+            sdlg.refresh_theme()
+            smb.clear_session(catalog.folder)
+            sdlg.state=None
+            sdlg._apply_state(is_leftover=False)
+            sdlg.reject()
+            sdlg.deleteLater()
             win.scan()
             wait(lambda:not win.job and not win.loading)
             dest=root/"out"

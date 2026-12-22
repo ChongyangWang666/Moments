@@ -15,7 +15,7 @@ uv pip install --python .win\Scripts\python.exe -r requirements.txt
 .\build.ps1
 ~~~
 
-当前版本为 0.2.5。构建结果原地更新到固定的 release/Moments 目录，不会覆盖其中的 data 图库；同时生成不含个人数据的 Moments-0.2.5-win-x64.zip（解压目录为 Moments-0.2.5）。使用独立 CPython 运行库与 Windows 启动器，避免每次启动解压大型媒体组件。构建需要标准 CPython 3.12 的 pythonw.exe、DLLs、Lib 和系统 .NET Framework 的 csc.exe。默认不启动任何网络服务；仅在用户主动打开“手机传图”窗口期间启动带一次性令牌的局域网临时接收服务，关闭或超时后立即停止。
+当前版本为 0.2.6。构建结果原地更新到固定的 release/Moments 目录，不会覆盖其中的 data 图库；同时生成不含个人数据的 Moments-0.2.6-win-x64.zip（解压目录为 Moments-0.2.6）。使用独立 CPython 运行库与 Windows 启动器，避免每次启动解压大型媒体组件。构建需要标准 CPython 3.12 的 pythonw.exe、DLLs、Lib 和系统 .NET Framework 的 csc.exe。默认不启动任何网络服务或共享；仅在用户主动打开“手机传图”并选择对应方式后启停临时局域网接收服务或临时 SMB 共享。
 
 查看器中滚轮上下翻页，Ctrl + 滚轮缩放，右侧详情区域独立滚动。主界面使用浅蓝配色与微软雅黑 UI。
 
@@ -28,6 +28,8 @@ uv pip install --python .win\Scripts\python.exe -r requirements.txt
 0.2.4 新增“iCloud 盘点”窗口（moments/icloud.py、moments/icloud_dialog.py）：支持检测或手动确认 Windows 版 iCloud 照片同步目录（以及 iCloud.com 手动下载批次），仅读取文件属性与 Windows Cloud Files 占位元数据（不登录 Apple 账户、不偷偷下载正文、不为占位生成缩略图或哈希）；独立展示“iCloud 状态 / 其他本地来源副本 / 指定归档目录状态”三类结果与按月汇总；支持按月份（含日期未知）、媒体类型、容量上限和比对状态创建持久化下载批次，优先通过 cldapi.dll（CfSetPinState / CfHydratePlaceholder）交给官方客户端获取，不支持时引导到资源管理器手动下载，并支持中断续做与复查。同时在“设置 → 使用帮助”中补充 privacy.apple.com 官方导出、iCloud.com 网页下载“未修改的原片”及 Windows 版 iCloud 三种方式的对比说明。无新增第三方依赖。
 
 0.2.5 新增“手机传图”无线导入窗口（moments/transfer.py、moments/transfer_dialog.py）：无需管理员权限或开启 Windows SMB 共享，仅在窗口打开期间启动带一次性随机令牌（及可选 6 位配对码）的临时局域网 HTTP 接收服务，关闭窗口、点击结束或闲置 15 分钟后自动关闭并作废令牌；同时支持手机扫码网页上传与单文件 PUT/POST 接口（可对接 iPhone「快捷指令」直传），采用流式写盘、剩余空间检查、SHA-256 去重跳过与同名不覆盖策略。离线二维码生成新增纯 Python 零依赖库 segno（BSD-3-Clause 许可，已同步至 requirements.txt 与 portable.py）。同时修复了离线未校验旧副本与在线新副本并存导致同一实况标识出现多条记录时误标“疑似实况”的配对问题（moments/library.py）。
+
+0.2.6 将“手机传图”升级为双方式选择入口（局域网扫码传图 / SMB 共享传图），新增 moments/smb.py 与 moments/smb_dialog.py：主程序保持普通权限运行，仅在开启与清理临时 SMB 共享时各请求一次 UAC；默认创建随机密码的临时标准本地账号并仅授权接收目录（绝不授予 Everyone），公用网络默认阻止自动放行防火墙，开启期间仅添加限定 Private + LocalSubnet 的临时规则并在关闭时移除（不篡改内置防火墙规则），开启失败自动回滚，关闭时清理共享与临时账号；通过 data/smb-session.json 检测异常退出残留并提醒一键清理；无新增第三方依赖。
 
 ## 测试与数据
 

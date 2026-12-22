@@ -6,15 +6,118 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QAbstractTableModel, QModelIndex, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QFileDialog, QHeaderView, QLabel, QLineEdit,
+    QApplication, QDialog, QFileDialog, QFrame, QHeaderView, QLabel, QLineEdit,
     QProgressBar, QSizePolicy, QTableView, QAbstractItemView, QWidget,
 )
 
-from . import media, style, transfer
+from . import media, smb, style, transfer
 from .dialogs import ArchiveDialog, Task, confirm, reveal, warn
 from .library import normalized
 from .settings import ToggleCheck
-from .style import FilterBox, button, label, layout, panel
+from .style import FilterBox, button, icon, label, layout, panel
+
+
+class _ChoiceCard(QFrame):
+    clicked = Signal(str)
+
+    def __init__(self, key: str, glyph: str, title: str, tags: str, desc: str):
+        super().__init__()
+        self.key = key
+        self.hovered = False
+        self.setCursor(Qt.PointingHandCursor)
+        self.setMinimumSize(296, 186)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.MinimumExpanding)
+        self.glyph = glyph
+
+        col = layout(self, True, 8, (18, 16, 18, 16))
+        top = layout(space=9)
+        self.icon_lbl = QLabel()
+        self.icon_lbl.setFixedSize(26, 26)
+        top.addWidget(self.icon_lbl)
+        top.addWidget(label(title, "heading"), 1)
+        col.addLayout(top)
+        tags_lbl = label(tags, "accent", False)
+        col.addWidget(tags_lbl)
+        desc_lbl = label(desc, "muted", True)
+        desc_lbl.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        desc_lbl.setMinimumHeight(68)
+        col.addWidget(desc_lbl, 1)
+        self.refresh_theme()
+
+    def refresh_theme(self):
+        t = style.palette()
+        border = t["accent"] if self.hovered else t["border"]
+        bg = t["hover"] if self.hovered else t["side"]
+        self.setStyleSheet(
+            f"_ChoiceCard {{background:{bg}; border:{'1.5' if self.hovered else '1'}px solid {border}; border-radius:12px}}"
+        )
+        self.icon_lbl.setPixmap(icon(self.glyph, t["accent_text"]).pixmap(24, 24))
+
+    def enterEvent(self, event):
+        self.hovered = True
+        self.refresh_theme()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.hovered = False
+        self.refresh_theme()
+        super().leaveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit(self.key)
+        super().mouseReleaseEvent(event)
+
+
+class TransferChoiceDialog(QDialog):
+    def __init__(self, parent, catalog):
+        super().__init__(parent)
+        self.catalog = catalog
+        self.choice = ""
+        leftover = smb.load_session(catalog.folder)
+        self.setWindowTitle("选择手机传图方式")
+        self.resize(680, 405 if leftover is not None else 335)
+        self.setMinimumSize(640, 390 if leftover is not None else 320)
+
+        col = layout(self, True, 13, (22, 20, 22, 18))
+        col.addWidget(label("选择手机传图方式", "title"))
+        col.addWidget(label("两种方式均支持将收到的照片与视频一键导入图库或按年月归档。", "muted", True))
+
+        if leftover is not None:
+            bar, brow = panel("", False, 8)
+            brow.addWidget(label(f"检测到上次未关闭的临时 SMB 共享（{leftover.share_name}），建议立即清理。", "note", True), 1)
+            brow.addWidget(button("立即清理", lambda: self._pick("smb"), "check", "primary"))
+            col.addWidget(bar)
+
+        row = layout(space=14)
+        self.lan_card = _ChoiceCard(
+            "lan", "phone", "局域网扫码传图",
+            "免管理员 · 关窗即停 · 免装 App",
+            "手机相机扫码打开上传页，或搭配「快捷指令」直传。普通照片/视频最快；关窗或闲置 15 分钟自动断开。",
+        )
+        self.smb_card = _ChoiceCard(
+            "smb", "source", "SMB 共享传图",
+            "需 UAC · 一步导原片 · 结束清理",
+            "临时共享接收目录，iPhone「文件 → 连接服务器」一步导出未修改的原片（完整实况 .HEIC + .MOV），结束时一键撤销。",
+        )
+        for card in (self.lan_card, self.smb_card):
+            card.clicked.connect(self._pick)
+            row.addWidget(card)
+        col.addLayout(row, 1)
+
+        foot = layout()
+        foot.addStretch()
+        foot.addWidget(button("取消", self.reject))
+        col.addLayout(foot)
+
+    def _pick(self, key: str):
+        self.choice = key
+        self.accept()
+
+    def refresh_theme(self):
+        self.lan_card.refresh_theme()
+        self.smb_card.refresh_theme()
+        style.refresh_icons(self)
 
 
 def render_qr_pixmap(url: str, size: int = 184, dpr: float = 1.0) -> QPixmap:
