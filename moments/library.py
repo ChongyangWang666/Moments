@@ -124,6 +124,32 @@ class File:
     def state(self):
         return "可用" if self.available else "缺失" if self.missing else "离线"
 
+    @property
+    def health(self):
+        if self.missing:
+            return "缺失"
+        if not self.available:
+            return "未连接"
+        if self.error:
+            return "读取异常"
+        return "可用"
+
+
+@dataclass(slots=True)
+class LocationGroup:
+    source_id: int
+    parent: str
+    parent_key: str
+    files: list[File]
+    extras: list[File]
+    missing_roles: list[str]
+    status: str
+    scoped_out: bool = False
+    source_name: str = ""
+    source_root: str = ""
+    is_archive: bool = False
+    pair_files: list[File] = field(default_factory=list)
+
 
 @dataclass(slots=True)
 class Item:
@@ -133,6 +159,7 @@ class Item:
     warning: str = ""
     candidate: int = 0
     scope: int = 0
+    ref_extras: list[File] = field(default_factory=list)
 
     @property
     def main(self):
@@ -167,7 +194,104 @@ class Item:
                 warning = "缺静图" if part.kind == "photo" else "缺动态片段"
         chosen = {p.id for p in parts}
         return Item(parts, [f for f in self.files if f.id not in chosen],
-                    [f for f in self.extras if f.source == sid], warning, self.candidate, sid)
+                    [f for f in self.extras if f.source == sid], warning, self.candidate, sid,
+                    list(self.extras + self.ref_extras))
+
+    @property
+    def component_status(self):
+        if self.missing:
+            return "文件缺失"
+        if self.warning in ("配对待确认", "实况标识冲突", "疑似实况"):
+            return self.warning
+        if self.kind == "live" and any(p.available for p in self.parts) and not self.available:
+            return "缺动态片段" if self.main.available else "缺静图"
+        if self.partial_view:
+            return self.warning or ("缺动态片段" if self.kind == "photo" else "缺静图")
+        if self.warning in ("缺静图", "缺动态片段"):
+            return self.warning
+        if not self.available:
+            return "未连接"
+        if any(e.missing for e in self.extras):
+            return "缺关联附件"
+        if any(f.error for f in self.parts + self.extras):
+            return "读取异常"
+        return "组件齐全"
+
+    def location_groups(self, source_map=None):
+        """Group all known files and extras by (source_id, actual parent directory)."""
+        source_map = source_map or {}
+        all_extras = list({f.id: f for f in (self.extras + self.ref_extras) if f.kind == "extra"}.values())
+        expected_extra_exts = {Path(e.path).suffix.lower() for e in all_extras}
+        required_roles = set()
+        if self.kind == "live" or self.partial_view or self.warning in ("缺静图", "缺动态片段"):
+            required_roles = {"photo", "video"}
+        elif self.kind in ("photo", "video"):
+            required_roles = {self.kind}
+
+        buckets = defaultdict(list)
+        parents = {}
+        for f in self.files + all_extras:
+            parent_path = str(Path(f.path).parent)
+            pkey = normalized(parent_path)
+            key = (f.source, pkey)
+            buckets[key].append(f)
+            parents.setdefault(key, parent_path)
+
+        groups = []
+        for (sid, pkey), entries in buckets.items():
+            g_media = [f for f in entries if f.kind != "extra"]
+            g_extras = [f for f in entries if f.kind == "extra"]
+            present_kinds = {f.kind for f in g_media if f.available and not f.missing}
+            offline_kinds = {f.kind for f in g_media if not f.available and not f.missing}
+            missing_roles = []
+            if "photo" in required_roles and "photo" not in present_kinds and "photo" not in offline_kinds:
+                missing_roles.append("缺静图")
+            if "video" in required_roles and "video" not in present_kinds and "video" not in offline_kinds:
+                missing_roles.append("缺动态片段")
+            if expected_extra_exts and g_media:
+                present_exts = {Path(e.path).suffix.lower() for e in g_extras if not e.missing}
+                if not expected_extra_exts <= present_exts:
+                    missing_roles.append("缺关联附件")
+            has_error = any(f.available and f.error for f in entries)
+            if self.warning in ("配对待确认", "实况标识冲突"):
+                status = self.warning
+            elif missing_roles:
+                status = "、".join(missing_roles) + (" · 读取异常" if has_error else "")
+            elif any(f.missing for f in entries):
+                status = "部分缺失"
+            elif any(not f.available for f in entries):
+                status = "未连接" if not any(f.available for f in entries) else "部分未连接"
+            elif has_error:
+                status = "读取异常"
+            else:
+                status = "组件齐全"
+
+            src = source_map.get(sid) or {}
+            src_root = src.get("root", "")
+            src_name = (Path(src_root).name or src_root) if src_root else f"来源 #{sid}"
+            is_archive = bool(src.get("archive"))
+            scoped_out = bool(self.scope and sid != self.scope)
+            pair_files = []
+            if not scoped_out and self.kind == "live":
+                avail_media = [f for f in g_media if f.available]
+                if len(avail_media) == 2 and {f.kind for f in avail_media} == {"photo", "video"}:
+                    pair_files = sorted(avail_media, key=lambda x: (x.kind != "photo", x.id))
+            groups.append(LocationGroup(
+                source_id=sid,
+                parent=parents[(sid, pkey)],
+                parent_key=pkey,
+                files=sorted(g_media, key=lambda x: (x.kind != "photo", x.id)),
+                extras=sorted(g_extras, key=lambda x: x.path.casefold()),
+                missing_roles=missing_roles,
+                status=status,
+                scoped_out=scoped_out,
+                source_name=src_name,
+                source_root=src_root,
+                is_archive=is_archive,
+                pair_files=pair_files,
+            ))
+        groups.sort(key=lambda g: (g.scoped_out, g.is_archive, g.source_id, g.parent_key))
+        return groups
 
     @property
     def stamp(self):

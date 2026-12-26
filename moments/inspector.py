@@ -40,9 +40,12 @@ class Inspector(QScrollArea):
     def __init__(self,catalog,remove):
         super().__init__()
         self.labels=catalog.labels()
-        with catalog.db() as db:
-            self.archives={row[0] for row in db.execute("SELECT id FROM sources WHERE archive=1")}
+        rows=catalog.sources(False)
+        self.source_map={s["id"]:s for s in rows}
+        self.archives={s["id"] for s in rows if s["archive"]}
         self.remove=remove
+        self._playback_val=None
+        self._playback_reason=None
         self.setWidgetResizable(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setFocusPolicy(Qt.NoFocus)
@@ -98,36 +101,55 @@ class Inspector(QScrollArea):
 
     def location(self,f,scoped_out=False):
         card,box=panel("place",True,3,(10,7,6,8))
-        row=layout(space=2)
+        row=layout(space=4)
+        role_text={"photo":"静图","video":"短片","extra":"附件"}.get(f.kind,"文件")
+        row.addWidget(label(role_text,"datum"))
         row.addWidget(Elided(Path(f.path).name),1)
-        if scoped_out:
-            row.addWidget(label("其他来源","sub"))
-        if f.source in self.archives:
-            row.addWidget(label("归档","state"))
+        health=f.health
+        if health=="可用":
+            row.addWidget(label("可用","state"))
+        else:
+            badge=label(health,"attention")
+            if f.error:
+                badge.setToolTip(f.error)
+            row.addWidget(badge)
         if f.available:
-            open_btn=button("",lambda:reveal(Path(f.path).parent),role="mini",tip="打开所在目录\n"+f.path)
+            open_btn=button("",lambda f=f:reveal(Path(f.path).parent),role="mini",tip="打开所在目录\n"+f.path)
             open_btn.setIcon(icon("folder",style.palette()["inspector_folder"]))
             row.addWidget(open_btn)
             if f.kind!="extra" and not scoped_out:
-                delete=button("",lambda:self.remove([f]),role="trash",tip="移入回收站\n"+f.path)
+                delete=button("",lambda f=f:self.remove([f]),role="trash",tip="移入回收站\n"+f.path)
                 delete.setIcon(icon("trash","#e5a9a5"))
                 delete.setAccessibleName("删除 "+f.path)
                 row.addWidget(delete)
-        else:
-            row.addWidget(label(f.state,"attention"))
         box.addLayout(row)
         row=layout(space=6)
-        path=Elided(str(Path(f.path).parent),"sub")
-        path.setToolTip(f.path)
+        path=Elided(f.path,"sub")
+        path.setToolTip(f.path+(f"\n异常：{f.error}" if f.error else ""))
         row.addWidget(path,1)
         row.addWidget(label(media.human_size(f.size),"sub"))
         box.addLayout(row)
         self.col.addWidget(card)
 
-    def display(self,item):
+    def update_playback(self,state,reason=""):
+        text={"playable":"可播放","failed":"播放失败"}.get(state,"未检查")
+        if self._playback_val is not None:
+            self._playback_val.original=text
+            self._playback_val.setText(text)
+            self._playback_val.setObjectName("attention" if state=="failed" else "state" if state=="playable" else "")
+            self._playback_val.style().unpolish(self._playback_val)
+            self._playback_val.style().polish(self._playback_val)
+            self._playback_val.setToolTip(reason or text)
+        if self._playback_reason is not None:
+            self._playback_reason.setText(reason or "")
+            self._playback_reason.setVisible(bool(state=="failed" and reason))
+
+    def display(self,item,playback=None):
         sheet=QWidget()
         sheet.setObjectName("sheet")
         self.col=layout(sheet,True,9,(17,20,17,18))
+        self._playback_val=None
+        self._playback_reason=None
         f=item.main
         stamp=datetime.fromisoformat(item.stamp) if item.stamp else None
         self.col.addWidget(label(stamp.strftime("%Y 年 %m 月 %d 日") if stamp else "日期待确认","hero"))
@@ -170,32 +192,62 @@ class Inspector(QScrollArea):
             else:
                 self.value("GPS",coords)
         if f.error:
-            err=label("文件信息读取不完整","attention")
+            err=label("文件信息读取不完整（读取异常，非丢失）","attention",True)
             err.setToolTip(f.error)
             self.col.addWidget(err)
-        if item.kind=="live":
-            self.section("实况照片","live","完整" if item.available else item.issue,not item.available)
-            for part in item.parts:
-                self.value("静态照片" if part.kind=="photo" else "动态片段",
-                           f"{sum(x.available for x in item.files if x.kind==part.kind)} 份可用")
-        self.section("存储位置","source",f"{sum(x.available for x in item.files)} 个可用")
-        for kind,title in (("photo","静态照片"),("video","动态片段"),("extra","关联附件")):
-            parts=[p for p in item.files+item.extras if p.kind==kind]
-            if not parts:
-                continue
-            if item.kind=="live" or kind=="extra":
-                self.col.addWidget(label(title,"datum"))
-            for part in parts:
-                self.location(part,item.scope and part.source!=item.scope)
-        for pair in local_pairs(item).values():
-            if item.scope and any(f.source!=item.scope for f in pair):
-                continue
-            row=layout()
-            row.addWidget(Elided(str(Path(pair[0].path).parent),"sub"),1)
-            b=button("删除此组",lambda pair=pair:self.remove(pair),role="groupTrash",
-                     tip="仅回收这两个文件\n"+"\n".join(f.path for f in pair))
-            row.addWidget(b)
+        if item.kind in ("live","video") or item.partial_view:
+            comp=item.component_status
+            title="实况照片" if item.kind=="live" or item.partial_view else "播放检查"
+            self.section(title,"live" if item.kind=="live" or item.partial_view else "play",comp,comp!="组件齐全")
+            if item.kind=="live" or item.partial_view:
+                for kind_name,label_txt in (("photo","静态照片"),("video","动态片段")):
+                    self.value(label_txt,f"{sum(x.available for x in item.files if x.kind==kind_name)} 份可用")
+            pb_state,pb_reason=playback if playback else ("untested","")
+            pb_text={"playable":"可播放","failed":"播放失败"}.get(pb_state,"未检查")
+            row=layout(space=7)
+            k_lbl=label("播放状态","datum")
+            k_lbl.setFixedWidth(63)
+            row.addWidget(k_lbl)
+            self._playback_val=Elided(pb_text,"attention" if pb_state=="failed" else "state" if pb_state=="playable" else "")
+            self._playback_val.setAlignment(Qt.AlignRight|Qt.AlignVCenter)
+            self._playback_val.setToolTip(pb_reason or pb_text)
+            row.addWidget(self._playback_val,1)
             self.col.addLayout(row)
+            self._playback_reason=label(pb_reason or "","attention",True)
+            self._playback_reason.setVisible(bool(pb_state=="failed" and pb_reason))
+            self.col.addWidget(self._playback_reason)
+        groups=item.location_groups(self.source_map)
+        self.section("存储位置","source",f"{len(groups)} 处位置")
+        for g in groups:
+            head=layout(space=5)
+            tags=[g.source_name]
+            if g.is_archive:
+                tags.append("归档")
+            if g.scoped_out:
+                tags.append("仅供参考")
+            title_lbl=Elided(" · ".join(tags),"section")
+            title_lbl.setToolTip(g.source_root or g.source_name)
+            head.addWidget(title_lbl,1)
+            head.addWidget(label(g.status,"attention" if g.status!="组件齐全" else "state"))
+            self.col.addLayout(head)
+            dir_row=layout(space=4)
+            dir_lbl=Elided(g.parent,"sub")
+            dir_lbl.setToolTip(g.parent)
+            dir_row.addWidget(dir_lbl,1)
+            if any(x.available for x in g.files+g.extras):
+                open_dir=button("",lambda p=g.parent:reveal(Path(p)),role="mini",tip="打开目录\n"+g.parent)
+                open_dir.setIcon(icon("folder",style.palette()["inspector_folder"]))
+                dir_row.addWidget(open_dir)
+            self.col.addLayout(dir_row)
+            for part in g.files+g.extras:
+                self.location(part,g.scoped_out)
+            if g.pair_files:
+                prow=layout()
+                prow.addStretch()
+                b=button("删除此组",lambda pair=g.pair_files:self.remove(pair),role="groupTrash",
+                         tip="仅回收此目录内的一组文件\n"+"\n".join(x.path for x in g.pair_files))
+                prow.addWidget(b)
+                self.col.addLayout(prow)
         self.col.addStretch()
         for b in sheet.findChildren(QPushButton):
             b.setFocusPolicy(Qt.NoFocus)

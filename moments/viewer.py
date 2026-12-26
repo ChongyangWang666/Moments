@@ -154,6 +154,7 @@ class Viewer(QDialog):
         self.awaiting_frame=False
         self.frame_seq=0
         self.start_frame_seq=0
+        self.playback_states={}
         self.cue_timer=QTimer(self)
         self.cue_timer.setSingleShot(True)
         self.cue_timer.timeout.connect(self.cue_live)
@@ -249,10 +250,29 @@ class Viewer(QDialog):
     def current(self):
         return self.items[self.index]
 
+    def _playback_key(self,item=None):
+        it=item or (self.current if self.items else None)
+        if not it or not it.parts:
+            return None
+        return (it.id,it.parts[-1].id)
+
+    def _playback_info(self,item=None):
+        key=self._playback_key(item)
+        return self.playback_states.get(key,("untested","")) if key else ("untested","")
+
+    def _set_playback(self,state,reason=""):
+        key=self._playback_key()
+        if not key:
+            return
+        prev=self.playback_states.get(key)
+        self.playback_states[key]=(state,reason)
+        if prev!=(state,reason) and not self.info.isHidden():
+            self.info.update_playback(state,reason)
+
     def show_info(self):
         show=self.info.isHidden()
         if show:
-            self.info.display(self.current)
+            self.info.display(self.current,self._playback_info())
         self.info.setVisible(show)
         self.info_button.setChecked(show)
         self.info_button.setToolTip("隐藏详情" if show else "显示详情")
@@ -392,8 +412,9 @@ class Viewer(QDialog):
         self.live.setEnabled(item.parts[-1].available)
         self.show_fav()
         if not self.info.isHidden():
-            self.info.display(item)
+            self.info.display(item,self._playback_info(item))
         self.caption.setText((item.stamp or "日期待确认")[:19])
+        self.caption.setToolTip(self.caption.text())
         if not f.available:
             self.show_message("文件缺失" if f.missing else "来源离线")
         elif item.kind=="video":
@@ -486,7 +507,15 @@ class Viewer(QDialog):
         except OSError as exc:
             self.want_video=False
             self.awaiting_frame=False
-            self.show_message(f"视频不可用，请重新扫描来源\n{exc}")
+            reason=f"视频不可用，请重新扫描来源 · {exc}"
+            self._set_playback("failed",reason)
+            if self.picture.scene().items():
+                self._switch_stack(self.picture)
+                self.live.setText(" 实况")
+                self.caption.setText(f"播放失败：{exc}")
+                self.caption.setToolTip(reason)
+            else:
+                self.show_message(f"视频不可用，请重新扫描来源\n{exc}")
             return
         self.live.setText(" 返回静图")
         if self.current.kind=="video":
@@ -521,6 +550,8 @@ class Viewer(QDialog):
             return
         if frame.isValid():
             self.frame_seq+=1
+            if self.want_video or self.player.isPlaying():
+                self._set_playback("playable","")
             if (self.want_video and self.stack.currentWidget() is not self.video
                     and ((self.awaiting_frame and self.frame_seq>self.start_frame_seq)
                          or (not self.awaiting_frame and self.player.isPlaying()))):
@@ -567,7 +598,16 @@ class Viewer(QDialog):
         if not self.closing and self.want_video and self.player.source().isValid():
             self.want_video=False
             self.awaiting_frame=False
-            self.show_message("无法播放这段视频\n"+reason)
+            msg=reason or "无法解码这段视频"
+            self._set_playback("failed",msg)
+            self.live.setText(" 实况")
+            if self.picture.scene().items():
+                # Keep the still image or poster visible; decoding failure is not file loss.
+                self._switch_stack(self.picture)
+                self.caption.setText(f"播放失败：{msg}")
+                self.caption.setToolTip(msg)
+            else:
+                self.show_message("无法播放这段视频\n"+msg)
 
     def play_state(self,*args):
         self.play.setIcon(icon("pause" if self.player.isPlaying() else "play","white"))
