@@ -30,7 +30,7 @@ from uuid import uuid4
 import segno
 
 from . import icloud, media
-from .library import normalized, within
+from .library import normalized, verified_digest, within
 
 MAX_FILE_BYTES = 20 * 1024 ** 3  # 20 GiB safety cap per file
 DEFAULT_IDLE_SECONDS = 15 * 60
@@ -580,22 +580,16 @@ class TransferSession:
         self.stats = TransferStats()
         self._received_paths: list[str] = []
 
-        # Snapshot existing verified SHAs and candidate (kind, size) entries without blocking on hashing.
-        self._known_shas: set[str] = set()
-        self._lib_by_size: dict[tuple[str, int], list[tuple[int, str, int, int]]] = {}
+        # Snapshot candidate paths only. An old hash cannot prove the file is still present.
+        self._lib_by_size: dict[tuple[str, int], list[str]] = {}
+        self._sync_roots = [r["root"] for r in icloud.list_roots(catalog) if r["mode"] == "sync"]
         with catalog.db() as db:
             for row in db.execute(
-                """SELECT f.id, f.path, f.kind, f.size, f.modified, f.sha, f.available, s.status
-                   FROM files f JOIN sources s ON s.id=f.source
-                   WHERE s.enabled=1 AND f.trashed=0 AND f.missing=0"""
+                """SELECT f.path, f.kind, f.size FROM files f JOIN sources s ON s.id=f.source
+                   WHERE s.enabled=1 AND f.trashed=0 AND f.missing=0 AND f.available=1
+                     AND s.status!='离线' AND f.size>0"""
             ):
-                if row["sha"]:
-                    self._known_shas.add(row["sha"])
-                elif row["available"] and row["status"] != "离线" and row["size"] and row["size"] > 0:
-                    key = (row["kind"], int(row["size"]))
-                    self._lib_by_size.setdefault(key, []).append(
-                        (row["id"], row["path"], int(row["size"]), int(row["modified"]))
-                    )
+                self._lib_by_size.setdefault((row["kind"], row["size"]), []).append(row["path"])
         self._recv_by_size: dict[int, list[str]] = {}
         try:
             with os.scandir(self.receive_dir) as it:
@@ -690,46 +684,16 @@ class TransferSession:
         return True, ""
 
     def _find_duplicate_match(self, kind: str, size: int, sha: str) -> str:
-        with self._lock:
-            if sha in self._known_shas:
-                return "图库或本次会话已有相同文件"
-            recv_cands = list(self._recv_by_size.get(size, ()))
-            lib_cands = list(self._lib_by_size.get((kind, size), ()))
-
-        # Lazily check existing files in receive_dir with matching size
-        for p in recv_cands:
-            try:
-                if os.path.isfile(p) and media.local_stat(p).st_size == size:
-                    if media.digest(p) == sha:
-                        with self._lock:
-                            self._known_shas.add(sha)
-                        return f"接收目录已有：{Path(p).name}"
-            except OSError:
-                continue
-
-        # Lazily hash available non-cloud local library files matching (kind, size)
-        cached = []
-        for fid, p, sz, mod in lib_cands:
-            if icloud.is_icloud_name(p):
-                continue
-            try:
-                st = media.local_stat(p)
-                if int(st.st_size) != sz or int(st.st_mtime_ns) != mod:
+        for label, paths in (("接收目录", self._recv_by_size.get(size, ())),
+                             ("图库", self._lib_by_size.get((kind, size), ()))):
+            for path in paths:
+                if icloud.is_icloud_name(path) or any(within(path, root) for root in self._sync_roots):
                     continue
-                d = media.digest(p)
-                cached.append((d, fid, mod))
-                if d == sha:
-                    with self._lock:
-                        self._known_shas.add(sha)
-                    if cached:
-                        with self.catalog.db() as db:
-                            db.executemany("UPDATE files SET sha=? WHERE id=? AND modified=?", cached)
-                    return f"图库已有：{Path(p).name}"
-            except OSError:
-                continue
-        if cached:
-            with self.catalog.db() as db:
-                db.executemany("UPDATE files SET sha=? WHERE id=? AND modified=?", cached)
+                try:
+                    if verified_digest(path, size=size) == sha:
+                        return f"{label}已有：{Path(path).name}"
+                except OSError:
+                    continue
         return ""
 
     def _check_space(self, needed: int):
@@ -784,20 +748,20 @@ class TransferSession:
 
             sha = h.hexdigest()
             kind = media.kind(safe_name)
-            dup_match = self._find_duplicate_match(kind, written, sha)
-            if dup_match:
-                os.unlink(temp_path)
-                temp_path = ""
-                rec = TransferRecord(
-                    filename=safe_name, saved_name="", path="", size=written,
-                    sha=sha, status="duplicate", detail=dup_match, timestamp=stamp,
-                )
-                self._record(rec)
-                return dict(status="duplicate", filename=safe_name, message=dup_match, size=written)
-
-            # Atomically move into receive_dir with collision suffix; never overwrite existing files.
-            stem, ext = os.path.splitext(safe_name)
             with self._file_lock:
+                dup_match = self._find_duplicate_match(kind, written, sha)
+                if dup_match:
+                    os.unlink(temp_path)
+                    temp_path = ""
+                    rec = TransferRecord(
+                        filename=safe_name, saved_name="", path="", size=written,
+                        sha=sha, status="duplicate", detail=dup_match, timestamp=stamp,
+                    )
+                    self._record(rec)
+                    return dict(status="duplicate", filename=safe_name, message=dup_match, size=written)
+
+                # Atomically move into receive_dir with collision suffix; never overwrite existing files.
+                stem, ext = os.path.splitext(safe_name)
                 for num in range(1, 100001):
                     candidate = self.receive_dir / (safe_name if num == 1 else f"{stem}_{num}{ext}")
                     if os.path.lexists(candidate):
@@ -817,8 +781,6 @@ class TransferSession:
                 else:
                     raise TransferError(507, "接收目录同名文件过多")
 
-            with self._lock:
-                self._known_shas.add(sha)
                 self._recv_by_size.setdefault(written, []).append(saved_path)
             rec = TransferRecord(
                 filename=safe_name, saved_name=saved_name, path=saved_path, size=written,

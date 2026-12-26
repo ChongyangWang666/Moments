@@ -196,3 +196,19 @@ class TestIntegrity(unittest.TestCase):
         clip(self.a / "pic.mov", CID.replace("B", "E"))
         icloud.inventory(self.cat, self.control)
         self.assertEqual({r["live_note"] for r in icloud.list_entries(self.cat)}, {"实况标识冲突"})
+
+    def test_transfer_does_not_trust_stale_library_or_session_hashes(self):
+        still(self.a / "pic.jpg")
+        data = (self.a / "pic.jpg").read_bytes()
+        archive.execute(self.cat, archive.prepare(self.cat, self.scan(), self.dest, self.control), self.control)
+        session = transfer.TransferSession(self.cat, self.b, bind_host="127.0.0.1")
+        def send():
+            return session.store_stream("pic.jpg", [data], len(data))["status"]
+        self.assertEqual(send(), "duplicate")
+        self.a.rename(self.root / "away")
+        self.dest.rename(self.root / "backup")
+        self.assertEqual(send(), "received")
+        self.assertEqual(send(), "duplicate")
+        (self.b / "pic.jpg").write_bytes(b"z" * len(data))
+        self.assertEqual(send(), "received")
+        self.assertEqual((self.b / "pic_2.jpg").read_bytes(), data)
