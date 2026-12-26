@@ -118,8 +118,32 @@ def run(app):
             win.state_filter.setCurrentIndex(1)
             win.filter()
             assert len(win.grid.data)==15 and all(it.available for it in win.grid.data)
-            win.state_filter.setCurrentIndex(0)
+            # Navigating across tabs resets filters (Option A) while preserving sort/group,
+            # excludes pure offline items from 待整理, and shows issue sub-filter & sidebar counts.
+            assert win.heading.text()=="全部项目"
+            win.sort.setCurrentIndex(1)
+            win.group.setCurrentIndex(1)
+            win.source_filter.setCurrentIndex(1)
+            win.navigate("issue")
+            assert win.state_filter.isHidden() and win.issue_filter.isVisible()
+            assert win.source_filter.currentIndex()==0 and win.state_filter.currentIndex()==0
+            assert win.sort.currentIndex()==1 and win.group.currentIndex()==1
+            assert len(win.grid.data)==1 and win.grid.data[0].issue_category=="date"
+            assert "1" in win.nav["issue"][0].text() and "1" in win.nav["dup"][0].text()
+            shot(win,"issue-view")
+            win.issue_filter.setCurrentIndex(2)
             win.filter()
+            assert len(win.grid.data)==1
+            win.issue_filter.setCurrentIndex(1)
+            win.filter()
+            assert not win.grid.data
+            win.navigate("missing")
+            assert win.state_filter.isHidden() and win.issue_filter.isHidden()
+            win.sort.setCurrentIndex(0)
+            win.group.setCurrentIndex(0)
+            win.navigate("all")
+            assert win.state_filter.isVisible() and win.issue_filter.isHidden()
+            assert win.issue_filter.currentIndex()==0 and win.state_filter.currentIndex()==0
             # Verify batch recycle dialog, Esc cancel, Enter confirm (skipping offline item), and restore.
             batch_photo=next(it for it in win.items if it.available and it.kind=="photo" and not it.duplicates)
             batch_live=next(it for it in win.items if it.available and it.kind=="live")

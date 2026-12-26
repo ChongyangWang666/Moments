@@ -424,6 +424,38 @@ class TestLibrary(unittest.TestCase):
         with self.assertRaises(ValueError):
             inspect_batch_removal(self.cat,[it for it in after if not it.available])
 
+    def test_issue_category_excludes_pure_offline_and_buckets_attention_items(self):
+        off=self.root/"离线盘"
+        off.mkdir()
+        still(off/"off_nodate.jpg",stamp="",index=1)
+        s_off=self.cat.add_source(off)
+        still(self.src/"nodate.jpg",stamp="",index=2)
+        still(self.src/"pair_p.jpg",cid=CID,index=3)
+        clip(self.src/"pair_m.mov",CID,index=3)
+        still(self.src/"lonely.jpg",cid="AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",index=4)
+        (self.src/"orphan.aae").write_bytes(b"<plist/>")
+        still(self.src/"ok.jpg",index=5)
+        self.scan()
+        with self.cat.db() as db:
+            db.execute("UPDATE sources SET status='离线' WHERE id=?",(s_off,))
+            db.execute("UPDATE files SET available=0 WHERE source=?",(s_off,))
+            db.execute("UPDATE files SET error='decode failed' WHERE path LIKE '%ok.jpg'")
+        items=self.cat.all_items()
+        by_name={Path(it.main.path).name:it for it in items}
+        # Pure offline item keeps issue='来源离线' for tile/archive, yet stays out of 待整理
+        self.assertEqual(by_name["off_nodate.jpg"].issue,"来源离线")
+        self.assertEqual(by_name["off_nodate.jpg"].issue_category,"")
+        self.assertEqual(by_name["nodate.jpg"].issue_category,"date")
+        self.assertEqual(by_name["lonely.jpg"].issue_category,"live")
+        self.assertEqual(by_name["orphan.aae"].issue_category,"extra")
+        self.assertEqual(by_name["ok.jpg"].issue_category,"error")
+        # Partial Live Photo (photo online, video offline) still belongs in 待整理 -> live
+        with self.cat.db() as db:
+            db.execute("UPDATE files SET available=0 WHERE path LIKE '%pair_m.mov'")
+        partial=next(it for it in self.cat.all_items() if Path(it.main.path).name=="pair_p.jpg")
+        self.assertEqual(partial.issue,"缺动态片段")
+        self.assertEqual(partial.issue_category,"live")
+
 
 if __name__=="__main__":
     unittest.main()

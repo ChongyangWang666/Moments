@@ -174,6 +174,25 @@ class Item:
         return ""
 
     @property
+    def issue_category(self):
+        """Issue bucket for 待整理. Pure offline items stay out and use the online/offline filter."""
+        if self.missing:
+            return ""
+        if self.kind=="live" and any(p.available for p in self.parts) and not self.available:
+            return "live"
+        if not self.available:
+            return ""
+        if self.warning=="附件待关联":
+            return "extra"
+        if self.warning:
+            return "live"
+        if not self.stamp:
+            return "date"
+        if any(f.error for f in self.parts):
+            return "error"
+        return ""
+
+    @property
     def labels(self):
         return set().union(*(f.labels for f in self.files))
 
