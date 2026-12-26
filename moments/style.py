@@ -425,6 +425,11 @@ def theme(app: QApplication, name="sky"):
     QPushButton#filterToggle:hover,QPushButton#filterToggle:checked{{background:{t['accent_soft']};border-color:{t['border_strong']}}}
     QPushButton#chip{{background:{t['toolbar']};color:{t['accent_text']};border:none;border-radius:6px;padding:3px 8px;font-size:13px}}
     QPushButton#chip:hover{{background:{t['accent_soft']}}}
+    QPushButton#chip:checked{{background:{t['accent']};color:white;font-weight:bold}}
+    QTabWidget::pane{{border:1px solid {t['border']};border-radius:8px;background:{t['canvas']};top:-1px}}
+    QTabBar::tab{{background:{t['toolbar']};color:{t['muted']};border:1px solid {t['border']};border-bottom:none;border-top-left-radius:7px;border-top-right-radius:7px;padding:6px 14px;margin-right:3px}}
+    QTabBar::tab:selected{{background:{t['canvas']};color:{t['accent_text']};font-weight:bold}}
+    QTabBar::tab:hover:!selected{{background:{t['accent_soft']};color:{t['ink']}}}
     QPushButton#segment{{border:none;border-radius:0;background:transparent;color:{t['muted']};padding:3px 10px;border-bottom:2px solid transparent}}
     QPushButton#segment:hover{{background:{t['hover']}}}
     QPushButton#segment:checked{{color:{t['accent_text']};font-weight:bold;border-bottom:2px solid {t['accent']}}}
@@ -449,6 +454,8 @@ def theme(app: QApplication, name="sky"):
     QMenu::item:selected{{background:{t['menu_selected']};color:{t['menu_selected_fg']};border-radius:4px}}
     QMenu::separator{{height:1px;background:{t['border']};margin:4px 8px}}
     QTableWidget,QTableView,QListWidget{{border:1px solid {t['border']};border-radius:6px;background:{t['surface']};gridline-color:{t['table_grid']};alternate-background-color:{t['table_alt']};color:{t['text']}}}
+    QTableView::indicator{{width:16px;height:16px;border-radius:4px;border:1.4px solid {t['border_strong']};background:{t['surface']}}}
+    QTableView::indicator:checked{{border-color:{t['accent']};background:{t['accent']}}}
     QListWidget::item:selected{{background:{t['menu_selected']};color:{t['menu_selected_fg']}}}
     QHeaderView::section{{background:{t['side']};color:{t['header_fg']};border:none;padding:7px;text-align:left;font-size:13px}}
     QSlider::groove:horizontal{{background:{t['groove_bg']};border:0;height:4px;border-radius:2px}}

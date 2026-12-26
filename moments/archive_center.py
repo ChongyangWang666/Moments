@@ -1,0 +1,1243 @@
+"""Archive Center view: four-state target status + three-layer batch history."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QAbstractTableModel, QModelIndex, QSize, QTimer, Signal
+from PySide6.QtGui import QColor, QIcon, QPixmap
+from PySide6.QtWidgets import (
+    QAbstractItemView, QFileDialog, QHeaderView, QLineEdit, QProgressBar,
+    QSizePolicy, QSplitter, QTabWidget, QTableView, QWidget,
+)
+
+from . import archive, archive_history as ahist, archive_status as astat, media, style
+from .dialogs import ArchiveDialog, Task, progress, reveal, warn
+from .style import FilterBox, button, icon, label, layout, panel
+from .timeline import cache_name
+
+
+def _status_icon(status: str) -> QIcon:
+    t = style.palette()
+    if status == astat.STATUS_VERIFIED:
+        return icon("check", t["accent_text"])
+    if status == astat.STATUS_PARTIAL:
+        return icon("issue", t["note_fg"])
+    if status == astat.STATUS_UNARCHIVED:
+        return icon("clock", t["muted"])
+    return icon("missing", "#c04848" if not t["dark"] else "#ff9a9a")
+
+
+def _status_color(status: str) -> QColor:
+    t = style.palette()
+    if status == astat.STATUS_VERIFIED:
+        return QColor(t["accent_text"])
+    if status == astat.STATUS_PARTIAL:
+        return QColor(t["note_fg"])
+    if status == astat.STATUS_REVIEW:
+        return QColor("#c04848" if not t["dark"] else "#ff9a9a")
+    return QColor(t["muted"])
+
+
+def _row_action_label(row: dict) -> str:
+    st = row["status"]
+    if st == astat.STATUS_VERIFIED:
+        return "查看位置"
+    if st == astat.STATUS_PARTIAL:
+        return "预览补齐"
+    if st == astat.STATUS_UNARCHIVED:
+        return "预览归档"
+    return "查看差异"
+
+
+class StatusTableModel(QAbstractTableModel):
+    checkedChanged = Signal()
+    HEADERS = ("项目 / 拍摄时间", "目标状态", "原因或位置", "操作")
+
+    def __init__(self, thumb_dir: Path, parent=None):
+        super().__init__(parent)
+        self.thumb_dir = thumb_dir
+        self.rows: list[dict] = []
+        self.checked: set[str] = set()
+        self.exec_map: dict[str, dict] = {}
+        self._thumb_cache: dict[tuple, QIcon] = {}
+
+    def refresh_theme(self):
+        self._thumb_cache.clear()
+        if self.rows:
+            self.dataChanged.emit(self.index(0, 0), self.index(len(self.rows) - 1, 3))
+
+    def set_rows(self, rows: list[dict], exec_map: dict[str, dict] | None = None, *, clear_checked: bool = False):
+        self.beginResetModel()
+        self.rows = list(rows)
+        if exec_map is not None:
+            self.exec_map = exec_map
+        if clear_checked:
+            self.checked.clear()
+        else:
+            valid = {r["item_key"] for r in self.rows}
+            self.checked.intersection_update(valid)
+        self.endResetModel()
+        self.checkedChanged.emit()
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.rows)
+
+    def columnCount(self, parent=QModelIndex()):
+        return len(self.HEADERS)
+
+    def headerData(self, section, orientation, role=Qt.DisplayRole):
+        if orientation == Qt.Horizontal and role == Qt.DisplayRole:
+            return self.HEADERS[section]
+
+    def flags(self, index):
+        if not index.isValid():
+            return Qt.NoItemFlags
+        base = Qt.ItemIsEnabled | Qt.ItemIsSelectable
+        if index.column() == 0:
+            base |= Qt.ItemIsUserCheckable
+        return base
+
+    def setData(self, index, value, role=Qt.EditRole):
+        if not index.isValid() or index.column() != 0 or role != Qt.CheckStateRole:
+            return False
+        ik = self.rows[index.row()]["item_key"]
+        if value == Qt.Checked or value == Qt.CheckState.Checked.value:
+            self.checked.add(ik)
+        else:
+            self.checked.discard(ik)
+        self.dataChanged.emit(index, index, [Qt.CheckStateRole])
+        self.checkedChanged.emit()
+        return True
+
+    def _thumb_for(self, item) -> QIcon:
+        f = item.main
+        key = (f.id, f.size, f.modified, style.CURRENT_THEME)
+        cached = self._thumb_cache.get(key)
+        if cached is not None:
+            return cached
+        path = self.thumb_dir / cache_name(f)
+        ico = None
+        if path.is_file():
+            pix = QPixmap(str(path))
+            if not pix.isNull():
+                ico = QIcon(pix.scaled(38, 30, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation))
+        if ico is None:
+            ico = icon("live" if item.kind == "live" else "video" if item.kind == "video" else "photo", style.palette()["muted"])
+        if len(self._thumb_cache) > 500:
+            self._thumb_cache.clear()
+        self._thumb_cache[key] = ico
+        return ico
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid():
+            return None
+        r = self.rows[index.row()]
+        it = r["item"]
+        col = index.column()
+        if role == Qt.CheckStateRole and col == 0:
+            return Qt.Checked if r["item_key"] in self.checked else Qt.Unchecked
+        if role == Qt.DecorationRole:
+            if col == 0:
+                return self._thumb_for(it)
+            if col == 1:
+                return _status_icon(r["status"])
+        if role == Qt.ForegroundRole:
+            if col == 1:
+                return _status_color(r["status"])
+            if col == 3:
+                return QColor(style.palette()["accent_text"])
+        if role == Qt.TextAlignmentRole and col == 3:
+            return Qt.AlignCenter
+        if role == Qt.ToolTipRole:
+            ex = self.exec_map.get(r["item_key"])
+            lines = [
+                f"文件：{it.main.path}",
+                f"状态：{astat.STATUS_LABELS.get(r['status'], r['status'])}",
+                f"说明：{r['reason']}",
+            ]
+            if r.get("target_paths"):
+                lines.append("目标位置：\n" + "\n".join(r["target_paths"][:4]))
+            if r.get("checked_at"):
+                lines.append(f"上次核对：{r['checked_at']}" + ("（历史快照）" if r.get("is_snapshot") else ""))
+            if ex:
+                lines.append(f"最近执行：{ahist.ITEM_RESULT_LABELS.get(ex['result'], ex['result'])} · {ex['reason'] or ex['started_at']}")
+            return "\n".join(lines)
+        if role != Qt.DisplayRole:
+            return None
+        if col == 0:
+            name = Path(it.main.path).name
+            stamp = it.stamp[:16] if it.stamp else "日期未知"
+            return f"{name}\n{stamp}"
+        if col == 1:
+            return astat.STATUS_LABELS.get(r["status"], r["status"])
+        if col == 2:
+            ex = self.exec_map.get(r["item_key"])
+            detail = r["reason"] or (" · ".join(Path(p).name for p in r.get("target_paths", [])[:2]) or "—")
+            if r["status"] == astat.STATUS_VERIFIED and r.get("target_paths"):
+                detail = r["target_paths"][0]
+            if ex and ex["result"] in ("failed", "pending", "unexecuted"):
+                detail += f"  [最近：{ahist.ITEM_RESULT_LABELS.get(ex['result'], ex['result'])}]"
+            return detail
+        return _row_action_label(r)
+
+
+class BatchListModel(QAbstractTableModel):
+    HEADERS = ("开始时间", "入口", "目标", "状态", "六类统计", "新写入")
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.rows: list[dict] = []
+
+    def set_rows(self, rows: list[dict]):
+        self.beginResetModel()
+        self.rows = list(rows)
+        self.endResetModel()
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.rows)
+
+    def columnCount(self, parent=QModelIndex()):
+        return len(self.HEADERS)
+
+    def headerData(self, section, orientation, role=Qt.DisplayRole):
+        if orientation == Qt.Horizontal and role == Qt.DisplayRole:
+            return self.HEADERS[section]
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid():
+            return None
+        b = self.rows[index.row()]
+        col = index.column()
+        if role == Qt.ForegroundRole and col == 3:
+            t = style.palette()
+            if b["status"] == "completed":
+                return QColor(t["accent_text"])
+            if b["status"] in ("failed", "interrupted"):
+                return QColor("#c04848" if not t["dark"] else "#ff9a9a")
+            return QColor(t["note_fg"])
+        if role == Qt.ToolTipRole:
+            return f"批次：{b['batch_id']}\n目标：{b['target_root']}\n入口：{ahist.ENTRY_LABELS.get(b['entry'], b['entry'])}"
+        if role != Qt.DisplayRole:
+            return None
+        if col == 0:
+            return b["started_at"]
+        if col == 1:
+            return ahist.ENTRY_LABELS.get(b["entry"], b["entry"])
+        if col == 2:
+            return Path(b["target_root"]).name or b["target_root"]
+        if col == 3:
+            return ahist.BATCH_STATUS_LABELS.get(b["status"], b["status"])
+        if col == 4:
+            parts = []
+            for key, lbl in (
+                ("copied", "已复制"), ("existing", "已存在"), ("partial", "部分"),
+                ("pending", "暂缓"), ("failed", "失败"), ("unexecuted", "未执行"),
+            ):
+                val = b[f"{key}_count"]
+                if val:
+                    parts.append(f"{lbl}{val}")
+            return " · ".join(parts) or "0 项"
+        return f"{b['written_files']:,} 文件 / {media.human_size(b['written_bytes'])}"
+
+
+class BatchDetailModel(QAbstractTableModel):
+    HEADERS = ("角色", "源路径", "目标路径", "大小", "结果 / 摘要", "说明 / 错误")
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.rows: list[dict] = []
+
+    def set_rows(self, rows: list[dict]):
+        self.beginResetModel()
+        self.rows = list(rows)
+        self.endResetModel()
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.rows)
+
+    def columnCount(self, parent=QModelIndex()):
+        return len(self.HEADERS)
+
+    def headerData(self, section, orientation, role=Qt.DisplayRole):
+        if orientation == Qt.Horizontal and role == Qt.DisplayRole:
+            return self.HEADERS[section]
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid():
+            return None
+        r = self.rows[index.row()]
+        col = index.column()
+        if role == Qt.ToolTipRole:
+            return f"源：{r['source_path']}\n目标：{r['dest_path']}\nSHA：{r['dest_sha'] or '未核验'}\n{r['error']}"
+        if role == Qt.ForegroundRole and col == 4:
+            t = style.palette()
+            if r["status"] in ("copied", "skipped", "detected_existing"):
+                return QColor(t["accent_text"])
+            if r["status"] == "failed":
+                return QColor("#c04848" if not t["dark"] else "#ff9a9a")
+            return QColor(t["note_fg"])
+        if role != Qt.DisplayRole:
+            return None
+        if col == 0:
+            return {"photo": "静图", "video": "短片", "extra": "附件", "item": "项目"}.get(r["role"], r["role"])
+        if col == 1:
+            return r["source_path"]
+        if col == 2:
+            return r["dest_path"] or "—"
+        if col == 3:
+            return media.human_size(r["size"]) if r["size"] else "—"
+        if col == 4:
+            txt = r.get("status_label", "")
+            sha = r.get("dest_sha", "")
+            return f"{txt} ({sha[:8]})" if sha else txt
+        return r["error"] or r.get("verified_at", "")
+
+
+class ArchiveCenter(QWidget):
+    backRequested = Signal()
+    libraryChanged = Signal()
+
+    def __init__(self, catalog, parent=None):
+        super().__init__(parent)
+        self.catalog = catalog
+        self.current_target_id = 0
+        self.current_target_root = ""
+        self.snapshot: dict = {}
+        self.exec_map: dict[str, dict] = {}
+        self.status_filter = ""
+        self.since_last_active = False
+        self.check_job: Task | None = None
+        self.check_gen = 0
+        self.active_job_gen = 0
+        self.copying = False
+        self.current_batch_id = ""
+        self._build_ui()
+
+    def _build_ui(self):
+        root = layout(self, True, 10, (24, 21, 20, 12))
+
+        # Shared header
+        head = layout(space=8)
+        self.back_btn = button("返回", self.backRequested.emit, "back", "flat", "返回照片墙并恢复筛选与滚动位置")
+        head.addWidget(self.back_btn)
+        head.addWidget(label("归档中心", "title"), 1)
+        self.target_box = FilterBox()
+        self.target_box.setMinimumWidth(180)
+        self.target_box.setMaximumWidth(280)
+        self.target_box.activated.connect(self._on_target_combo)
+        head.addWidget(self.target_box)
+        self.pick_target_btn = button("选择目录", self.choose_target, "folder", tip="添加或切换独立归档目标目录")
+        head.addWidget(self.pick_target_btn)
+        self.recheck_btn = button("重新核对", self.start_recheck, "refresh", "primary", "在后台逐件核对源与目标当前 SHA-256")
+        head.addWidget(self.recheck_btn)
+        root.addLayout(head)
+
+        # Shared target status line
+        tbar, trow = panel("toolbar", False, 10, (12, 6, 12, 6))
+        self.target_state_icon = label()
+        trow.addWidget(self.target_state_icon)
+        self.target_state_lbl = label("请选择归档目录", "muted")
+        self.target_state_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        trow.addWidget(self.target_state_lbl, 1)
+        self.confirm_id_btn = button("重新确认目标", self.confirm_identity, "check", "primary")
+        self.confirm_id_btn.hide()
+        trow.addWidget(self.confirm_id_btn)
+        self.pause_btn = button("暂停", self.toggle_pause, "", "flat")
+        self.stop_btn = button("停止", self.stop_check, "", "flat")
+        self.pause_btn.hide()
+        self.stop_btn.hide()
+        trow.addWidget(self.pause_btn)
+        trow.addWidget(self.stop_btn)
+        root.addWidget(tbar)
+
+        self.progress = QProgressBar()
+        self.progress.setTextVisible(False)
+        self.progress.hide()
+        root.addWidget(self.progress)
+
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self._build_status_tab(), "当前状态")
+        self.tabs.addTab(self._build_history_tab(), "批次记录")
+        self.tabs.currentChanged.connect(self._on_tab_changed)
+        root.addWidget(self.tabs, 1)
+
+    def _build_status_tab(self) -> QWidget:
+        page = QWidget()
+        col = layout(page, True, 9, (4, 10, 4, 4))
+
+        # Five mutually exclusive summary filters
+        counts_row = layout(space=6)
+        self.count_btns: dict[str, object] = {}
+        for key, lbl in (
+            ("", "全部"),
+            (astat.STATUS_UNARCHIVED, "未归档"),
+            (astat.STATUS_PARTIAL, "部分保存"),
+            (astat.STATUS_VERIFIED, "已校验"),
+            (astat.STATUS_REVIEW, "待复核"),
+        ):
+            b = button(f"{lbl} 0", lambda k=key: self._set_status_filter(k), role="chip")
+            b.setCheckable(True)
+            b.setChecked(key == "")
+            self.count_btns[key] = b
+            counts_row.addWidget(b)
+        counts_row.addStretch()
+        self.open_logs_btn = button("查看归档清单", self.open_logs, "folder", "flat")
+        counts_row.addWidget(self.open_logs_btn)
+        col.addLayout(counts_row)
+
+        # Filters row
+        frow = layout(space=8)
+        self.source_box = FilterBox()
+        self.source_box.setMinimumWidth(148)
+        self.source_box.activated.connect(lambda *_: self._apply_status_filters(clear_checked=True))
+        frow.addWidget(self.source_box)
+
+        self.exec_filter = FilterBox()
+        self.exec_filter.addItem("全部执行结果", "")
+        self.exec_filter.addItem("最近失败", "failed")
+        self.exec_filter.addItem("最近暂缓", "pending")
+        self.exec_filter.addItem("最近未执行", "unexecuted")
+        self.exec_filter.setToolTip("按最近一次归档执行结果辅助筛选，不重复计入四态总数")
+        self.exec_filter.activated.connect(lambda *_: self._apply_status_filters(clear_checked=True))
+        frow.addWidget(self.exec_filter)
+
+        self.since_btn = button("上次归档后新增", self._toggle_since_last, "clock", "filterToggle",
+                                "按持久导入序号筛选自上次完整归档后的新增项目")
+        self.since_btn.setCheckable(True)
+        frow.addWidget(self.since_btn)
+
+        frow.addStretch()
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText("搜索文件名")
+        self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.setMinimumWidth(160)
+        self.search_edit.setMaximumWidth(280)
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.timeout.connect(lambda: self._apply_status_filters(clear_checked=False))
+        self.search_edit.textChanged.connect(lambda: self._search_timer.start(180))
+        frow.addWidget(self.search_edit)
+        col.addLayout(frow)
+
+        # Conditional banner
+        self.banner, brow = panel("settingsCard", False, 8, (12, 8, 12, 8))
+        self.banner_lbl = label("", "note", True)
+        brow.addWidget(self.banner_lbl, 1)
+        self.banner_btn = button("", self._on_banner_action, "", "primary")
+        brow.addWidget(self.banner_btn)
+        self.banner.hide()
+        self._banner_action = None
+        col.addWidget(self.banner)
+
+        # Status rows table
+        self.status_model = StatusTableModel(self.catalog.folder / "thumbnails", self)
+        self.status_model.checkedChanged.connect(self._update_bottom_bar)
+        self.status_table = QTableView()
+        self.status_table.setModel(self.status_model)
+        self.status_table.setAlternatingRowColors(True)
+        self.status_table.setShowGrid(False)
+        self.status_table.verticalHeader().hide()
+        self.status_table.verticalHeader().setDefaultSectionSize(46)
+        self.status_table.setIconSize(QSize(38, 30))
+        self.status_table.setWordWrap(False)
+        self.status_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.status_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.status_table.setTextElideMode(Qt.ElideMiddle)
+        hdr = self.status_table.horizontalHeader()
+        hdr.setSectionResizeMode(0, QHeaderView.Interactive)
+        self.status_table.setColumnWidth(0, 260)
+        self.status_table.setColumnWidth(1, 108)
+        hdr.setSectionResizeMode(2, QHeaderView.Stretch)
+        self.status_table.setColumnWidth(3, 96)
+        self.status_table.clicked.connect(self._on_status_click)
+        self.status_table.doubleClicked.connect(lambda idx: self._open_row_action(idx.row()))
+        col.addWidget(self.status_table, 1)
+
+        # Bottom preview bar
+        bottom, botrow = panel("toolbar", False, 10, (12, 8, 12, 8))
+        self.bottom_summary = label("请选择归档目录", "muted")
+        botrow.addWidget(self.bottom_summary, 1)
+        self.clear_sel_btn = button("清空选择", self._clear_checked, role="flat")
+        self.clear_sel_btn.hide()
+        botrow.addWidget(self.clear_sel_btn)
+        self.preview_btn = button("预览归档", self.open_preview, "archive", "primary")
+        botrow.addWidget(self.preview_btn)
+        col.addWidget(bottom)
+        return page
+
+    def _build_history_tab(self) -> QWidget:
+        page = QWidget()
+        col = layout(page, True, 9, (4, 10, 4, 4))
+
+        frow = layout(space=8)
+        self.hist_target_box = FilterBox()
+        self.hist_target_box.setMinimumWidth(160)
+        self.hist_target_box.activated.connect(lambda *_: self.reload_batches())
+        frow.addWidget(self.hist_target_box)
+
+        self.hist_entry_box = FilterBox()
+        self.hist_entry_box.addItem("全部入口", "")
+        for k, lbl in ahist.ENTRY_LABELS.items():
+            self.hist_entry_box.addItem(lbl, k)
+        self.hist_entry_box.activated.connect(lambda *_: self.reload_batches())
+        frow.addWidget(self.hist_entry_box)
+
+        self.hist_status_box = FilterBox()
+        self.hist_status_box.addItem("全部状态", "")
+        for k, lbl in ahist.BATCH_STATUS_LABELS.items():
+            self.hist_status_box.addItem(lbl, k)
+        self.hist_status_box.activated.connect(lambda *_: self.reload_batches())
+        frow.addWidget(self.hist_status_box)
+
+        frow.addStretch()
+        self.legacy_btn = button("打开历史清单目录", self.open_logs, "folder", "flat")
+        frow.addWidget(self.legacy_btn)
+        col.addLayout(frow)
+
+        splitter = QSplitter(Qt.Vertical)
+        self.batch_model = BatchListModel(self)
+        self.batch_table = QTableView()
+        self.batch_table.setModel(self.batch_model)
+        self.batch_table.setAlternatingRowColors(True)
+        self.batch_table.setShowGrid(False)
+        self.batch_table.verticalHeader().hide()
+        self.batch_table.verticalHeader().setDefaultSectionSize(32)
+        self.batch_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.batch_table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.batch_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        bhdr = self.batch_table.horizontalHeader()
+        self.batch_table.setColumnWidth(0, 152)
+        self.batch_table.setColumnWidth(1, 96)
+        self.batch_table.setColumnWidth(2, 130)
+        self.batch_table.setColumnWidth(3, 84)
+        bhdr.setSectionResizeMode(4, QHeaderView.Stretch)
+        self.batch_table.setColumnWidth(5, 150)
+        self.batch_table.selectionModel().currentRowChanged.connect(self._on_batch_selected)
+        splitter.addWidget(self.batch_table)
+
+        detail_wrap = QWidget()
+        dcol = layout(detail_wrap, True, 7, (0, 8, 0, 0))
+        self.detail_summary = label("请选择一条批次查看详情", "heading", True)
+        dcol.addWidget(self.detail_summary)
+        self.scan_warn_bar, swrow = panel("settingsCard", False, 8, (10, 6, 10, 6))
+        self.scan_warn_lbl = label("", "note", True)
+        swrow.addWidget(self.scan_warn_lbl, 1)
+        self.rescan_batch_btn = button("重新扫描", self._rescan_selected_batch, "refresh", "primary")
+        swrow.addWidget(self.rescan_batch_btn)
+        self.scan_warn_bar.hide()
+        dcol.addWidget(self.scan_warn_bar)
+
+        act_row = layout(space=7)
+        self.btn_open_target = button("查看目标", self._open_batch_target, "folder")
+        self.btn_open_manifest = button("打开清单", self._open_batch_manifest, "source")
+        self.btn_retry_failed = button("仅重试失败项", lambda: self._open_batch_retry(archive.MODE_RETRY_FAILED), "refresh")
+        self.btn_resume = button("继续未完成", lambda: self._open_batch_retry(archive.MODE_RESUME_INCOMPLETE), "play")
+        self.btn_pending = button("解决暂缓项并预览", self._open_batch_pending, "clock")
+        for b in (self.btn_open_target, self.btn_open_manifest, self.btn_retry_failed, self.btn_resume, self.btn_pending):
+            act_row.addWidget(b)
+        act_row.addStretch()
+        dcol.addLayout(act_row)
+        self.detail_hint = label("", "tiny", True)
+        dcol.addWidget(self.detail_hint)
+
+        self.detail_model = BatchDetailModel(self)
+        self.detail_table = QTableView()
+        self.detail_table.setModel(self.detail_model)
+        self.detail_table.setAlternatingRowColors(True)
+        self.detail_table.setShowGrid(False)
+        self.detail_table.verticalHeader().hide()
+        self.detail_table.verticalHeader().setDefaultSectionSize(28)
+        self.detail_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.detail_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.detail_table.setTextElideMode(Qt.ElideMiddle)
+        dhdr = self.detail_table.horizontalHeader()
+        self.detail_table.setColumnWidth(0, 62)
+        dhdr.setSectionResizeMode(1, QHeaderView.Stretch)
+        dhdr.setSectionResizeMode(2, QHeaderView.Stretch)
+        self.detail_table.setColumnWidth(3, 82)
+        self.detail_table.setColumnWidth(4, 150)
+        dhdr.setSectionResizeMode(5, QHeaderView.Stretch)
+        dcol.addWidget(self.detail_table, 1)
+        splitter.addWidget(detail_wrap)
+        splitter.setStretchFactor(0, 2)
+        splitter.setStretchFactor(1, 3)
+        col.addWidget(splitter, 1)
+        return page
+
+    # ---------- Activation & target management ----------
+
+    def is_busy(self) -> bool:
+        return bool(self.check_job or self.copying)
+
+    def refresh_theme(self):
+        self.status_model.refresh_theme()
+        style.refresh_icons(self)
+        self._update_target_header()
+
+    def activate(self, target_path: str = "", open_batch_id: str = ""):
+        self._reload_targets(select_path=target_path)
+        self._reload_sources()
+        if open_batch_id:
+            self.tabs.setCurrentIndex(1)
+            self.reload_batches(select_batch_id=open_batch_id)
+        else:
+            self._load_current_snapshot()
+            self.reload_batches()
+
+    def open_batch(self, batch_id: str):
+        self.tabs.setCurrentIndex(1)
+        self.reload_batches(select_batch_id=batch_id)
+
+    def _reload_targets(self, select_path: str = ""):
+        targets = astat.list_targets(self.catalog)
+        pref_file = self.catalog.folder / "last-target.txt"
+        preferred = select_path or (pref_file.read_text(encoding="utf8").strip() if pref_file.exists() else "")
+        prev_id = self.current_target_id
+        self.target_box.blockSignals(True)
+        self.target_box.clear()
+        self.target_box.addItem("请选择归档目录…", 0)
+        chosen_idx = 0
+        for t in targets:
+            state = " · 需确认" if not t["confirmed"] else (" · 离线" if t["last_status"] == "offline" else "")
+            display = f"{t['label'] or Path(t['root']).name}{state}"
+            self.target_box.addItem(display, t["id"])
+            self.target_box.setItemData(self.target_box.count() - 1, t["root"], Qt.ToolTipRole)
+            if select_path and Path(t["root"]).resolve() == Path(select_path).resolve():
+                chosen_idx = self.target_box.count() - 1
+            elif not chosen_idx and prev_id and t["id"] == prev_id:
+                chosen_idx = self.target_box.count() - 1
+            elif not chosen_idx and preferred and t["root"].casefold() == preferred.casefold():
+                chosen_idx = self.target_box.count() - 1
+        self.target_box.setCurrentIndex(chosen_idx)
+        self.target_box.blockSignals(False)
+        tid = int(self.target_box.currentData() or 0)
+        if tid != self.current_target_id:
+            self._switch_target(tid)
+        self._reload_hist_targets(targets)
+
+    def _reload_hist_targets(self, targets: list[dict]):
+        prev = self.hist_target_box.currentData()
+        self.hist_target_box.blockSignals(True)
+        self.hist_target_box.clear()
+        self.hist_target_box.addItem("全部目标", "")
+        seen = set()
+        for t in targets:
+            seen.add(t["root"].casefold())
+            self.hist_target_box.addItem(f"{t['label'] or Path(t['root']).name} ({t['root']})", t["root"])
+        for b in ahist.list_batches(self.catalog):
+            if b["target_root"] and b["target_root"].casefold() not in seen:
+                seen.add(b["target_root"].casefold())
+                self.hist_target_box.addItem(f"{Path(b['target_root']).name} · 历史", b["target_root"])
+        idx = self.hist_target_box.findData(prev)
+        self.hist_target_box.setCurrentIndex(max(0, idx))
+        self.hist_target_box.blockSignals(False)
+
+    def _reload_sources(self):
+        prev = self.source_box.currentData()
+        self.source_box.blockSignals(True)
+        self.source_box.clear()
+        self.source_box.addItem("全部普通来源", 0)
+        for s in self.catalog.sources():
+            if s.get("archive"):
+                continue
+            tag = " · 离线" if s["status"] == "离线" else ""
+            self.source_box.addItem((Path(s["root"]).name or s["root"]) + tag, s["id"])
+        idx = self.source_box.findData(prev)
+        self.source_box.setCurrentIndex(max(0, idx))
+        self.source_box.blockSignals(False)
+
+    def choose_target(self):
+        if self.copying:
+            return
+        folder = QFileDialog.getExistingDirectory(self, "选择独立的归档目录", self.current_target_root)
+        if not folder:
+            return
+        safety = astat.check_target_safety(self.catalog, folder)
+        if not safety["safe"]:
+            warn(self, safety["reason"])
+            return
+        row = astat.ensure_target(self.catalog, folder)
+        (self.catalog.folder / "last-target.txt").write_text(row["root"], encoding="utf8")
+        self._reload_targets(select_path=row["root"])
+        self.start_recheck()
+
+    def _on_target_combo(self):
+        if self.copying:
+            return
+        tid = int(self.target_box.currentData() or 0)
+        self._switch_target(tid)
+        self._load_current_snapshot()
+
+    def _switch_target(self, target_id: int):
+        # Increment generation token so late jobs from the previous target cannot overwrite counts.
+        self.check_gen += 1
+        if self.check_job:
+            self.check_job.control.cancel.set()
+        self.current_target_id = target_id
+        trow = astat.get_target(self.catalog, target_id) if target_id else None
+        self.current_target_root = trow["root"] if trow else ""
+        self.snapshot = {}
+        self.exec_map = {}
+        self.status_model.set_rows([], {}, clear_checked=True)
+        self.since_last_active = False
+        self.since_btn.setChecked(False)
+        self._set_count_labels(calculating=False, counts=None)
+        self._update_target_header()
+        self._update_bottom_bar()
+
+    def confirm_identity(self):
+        if not self.current_target_id or self.copying:
+            return
+        try:
+            astat.confirm_target(self.catalog, self.current_target_id)
+        except Exception as exc:
+            warn(self, exc)
+            return
+        self._reload_targets(select_path=self.current_target_root)
+        self.start_recheck()
+
+    def _load_current_snapshot(self):
+        if not self.current_target_id:
+            self.snapshot = {}
+            self.status_model.set_rows([], {}, clear_checked=True)
+            self._update_target_header()
+            self._update_banner()
+            self._update_bottom_bar()
+            return
+        sid = int(self.source_box.currentData() or 0)
+        self.snapshot = astat.load_snapshot(self.catalog, self.current_target_id, source_id=sid)
+        self.exec_map = astat.latest_execution_map(self.catalog, self.current_target_id)
+        self._set_count_labels(calculating=False, counts=self.snapshot.get("counts"))
+        self._update_target_header()
+        self._apply_status_filters(clear_checked=True)
+
+    def start_recheck(self):
+        if not self.current_target_id or self.copying:
+            return
+        if self.check_job:
+            self.check_job.control.cancel.set()
+            return
+        tid = self.current_target_id
+        sid = int(self.source_box.currentData() or 0)
+        self.check_gen += 1
+        gen = self.check_gen
+        self.active_job_gen = gen
+        self.progress.setRange(0, 0)
+        self.progress.show()
+        self.pause_btn.setText("暂停")
+        self.pause_btn.show()
+        self.stop_btn.show()
+        self.recheck_btn.setEnabled(False)
+        self._set_count_labels(calculating=True, counts=None)
+        self.target_state_lbl.setText("正在后台核对当前 SHA-256…")
+        self.bottom_summary.setText("计算中…")
+        self.preview_btn.setEnabled(False)
+        job = Task(self, lambda ctl: astat.verify_target(self.catalog, tid, ctl, source_id=sid))
+        self.check_job = job
+        job.progress.connect(lambda msg, done, total, g=gen: self._on_check_progress(g, msg, done, total))
+        job.finished.connect(lambda g=gen, j=job: self._on_check_finished(g, j))
+        job.start()
+
+    def _on_check_progress(self, gen: int, msg: str, done, total):
+        if gen != self.check_gen:
+            return
+        self.target_state_lbl.setText(msg)
+        progress(self.progress, done, total)
+
+    def toggle_pause(self):
+        if self.check_job:
+            evt = self.check_job.control.paused
+            if evt.is_set():
+                evt.clear()
+                self.pause_btn.setText("暂停")
+            else:
+                evt.set()
+                self.pause_btn.setText("继续")
+
+    def stop_check(self):
+        if self.check_job:
+            self.check_job.control.cancel.set()
+            self.target_state_lbl.setText("正在停止核对…")
+
+    def _on_check_finished(self, gen: int, job: Task):
+        if self.check_job is job:
+            self.check_job = None
+        err = job.error
+        stopped = job.stopped
+        res = job.result
+        job.deleteLater()
+        # Drop late completion from a previously selected target without disturbing the active target UI.
+        if gen != self.check_gen:
+            return
+        self.progress.hide()
+        self.pause_btn.hide()
+        self.stop_btn.hide()
+        self.recheck_btn.setEnabled(bool(self.current_target_id) and not self.copying)
+        if err:
+            warn(self, err)
+            self.target_state_lbl.setText(f"核对失败：{err}")
+            return
+        if stopped:
+            self.target_state_lbl.setText("核对已停止，未核对项保持待复核")
+            self._load_current_snapshot()
+            return
+        self.snapshot = res
+        self.exec_map = astat.latest_execution_map(self.catalog, self.current_target_id)
+        self._set_count_labels(calculating=False, counts=res.get("counts"))
+        self._update_target_header()
+        self._apply_status_filters(clear_checked=True)
+
+    # ---------- Status tab filtering & actions ----------
+
+    def _set_count_labels(self, *, calculating: bool, counts: dict | None):
+        names = {
+            "": "全部",
+            astat.STATUS_UNARCHIVED: "未归档",
+            astat.STATUS_PARTIAL: "部分保存",
+            astat.STATUS_VERIFIED: "已校验",
+            astat.STATUS_REVIEW: "待复核",
+        }
+        for key, btn in self.count_btns.items():
+            if calculating:
+                btn.setText(f"{names[key]} …")
+            elif counts:
+                val = counts["total"] if key == "" else counts.get(key, 0)
+                btn.setText(f"{names[key]} {val:,}")
+            else:
+                btn.setText(f"{names[key]} 0")
+
+    def _set_status_filter(self, key: str):
+        self.status_filter = key
+        for k, b in self.count_btns.items():
+            b.setChecked(k == key)
+        self._apply_status_filters(clear_checked=True)
+
+    def _toggle_since_last(self):
+        self.since_last_active = self.since_btn.isChecked()
+        self._apply_status_filters(clear_checked=True)
+
+    def _filtered_rows(self) -> tuple[list[dict], bool, int]:
+        rows = list(self.snapshot.get("rows", []))
+        has_baseline = True
+        cursor_seq = 0
+        if self.since_last_active and self.current_target_id:
+            sid = int(self.source_box.currentData() or 0)
+            ord_ids = sorted([sid] if sid else astat.ordinary_source_ids(self.catalog))
+            has_baseline, cursor_seq = astat.scope_cursor(self.catalog, self.current_target_id, ord_ids)
+            if not has_baseline:
+                return [], False, 0
+            rows = [r for r in rows if r.get("import_seq", 0) > cursor_seq]
+        if self.status_filter:
+            rows = [r for r in rows if r["status"] == self.status_filter]
+        ex_want = self.exec_filter.currentData()
+        if ex_want:
+            rows = [r for r in rows if (self.exec_map.get(r["item_key"], {}).get("result") == ex_want)]
+        term = self.search_edit.text().casefold().strip()
+        if term:
+            rows = [
+                r for r in rows
+                if term in r["item"].main.path.casefold()
+                or term in r["reason"].casefold()
+                or any(term in p.casefold() for p in r.get("target_paths", []))
+            ]
+        return rows, has_baseline, cursor_seq
+
+    def _apply_status_filters(self, *, clear_checked: bool):
+        rows, has_baseline, _ = self._filtered_rows()
+        self.status_model.set_rows(rows, self.exec_map, clear_checked=clear_checked)
+        self._update_banner(has_baseline=has_baseline, visible_count=len(rows))
+        self._update_bottom_bar(has_baseline=has_baseline)
+
+    def _update_target_header(self):
+        t = style.palette()
+        self.confirm_id_btn.hide()
+        self.recheck_btn.setEnabled(bool(self.current_target_id) and not self.copying and not self.check_job)
+        self.target_box.setEnabled(not self.copying)
+        self.pick_target_btn.setEnabled(not self.copying)
+        if not self.current_target_id:
+            self.target_state_icon.setPixmap(icon("folder", t["muted"]).pixmap(16, 16))
+            self.target_state_lbl.setText("请选择归档目录")
+            return
+        snap = self.snapshot
+        checked_at = snap.get("checked_at") or "尚未核对"
+        if snap.get("unsafe"):
+            self.target_state_icon.setPixmap(icon("missing", "#c04848" if not t["dark"] else "#ff9a9a").pixmap(16, 16))
+            self.target_state_lbl.setText(f"目录不安全：{snap.get('reason', '')}")
+        elif not snap.get("online", True):
+            self.target_state_icon.setPixmap(icon("missing", t["note_fg"]).pixmap(16, 16))
+            self.target_state_lbl.setText(f"目标未连接  ·  上次核对 {checked_at}（仅保留历史快照，禁止写入）")
+        elif not snap.get("confirmed", True):
+            self.target_state_icon.setPixmap(icon("issue", t["note_fg"]).pixmap(16, 16))
+            self.target_state_lbl.setText("目标卷或目录身份已变化，已暂停写入")
+            self.confirm_id_btn.show()
+        elif snap.get("interrupted"):
+            self.target_state_icon.setPixmap(icon("issue", t["note_fg"]).pixmap(16, 16))
+            self.target_state_lbl.setText(f"上次核对已中断  ·  {checked_at}（请重新核对）")
+        else:
+            tag = "历史快照" if snap.get("is_snapshot") and snap.get("checked_at") else "在线"
+            self.target_state_icon.setPixmap(icon("check", t["accent_text"]).pixmap(16, 16))
+            self.target_state_lbl.setText(f"{tag}  ·  上次核对 {checked_at}")
+
+    def _update_banner(self, *, has_baseline: bool = True, visible_count: int = 0):
+        self._banner_action = None
+        if not self.current_target_id:
+            self._show_banner("尚未选择归档目标。请选择一个独立文件夹以核对当前状态。", "选择目录", self.choose_target)
+        elif self.snapshot.get("unsafe"):
+            self._show_banner(f"目标目录不安全，已禁止写入：{self.snapshot.get('reason', '')}", "另选目录", self.choose_target)
+        elif not self.snapshot.get("online", True):
+            self._show_banner("目标未连接。接回原硬盘后点击“重新核对”，离线期间禁止写入。", "重新核对", self.start_recheck)
+        elif not self.snapshot.get("confirmed", True):
+            self._show_banner("检测到同盘符换盘或目录替换，请核实硬盘无误后重新确认并复查。", "重新确认目标", self.confirm_identity)
+        elif self.since_last_active and not has_baseline:
+            self._show_banner("尚未完成首次全范围归档，无法计算新增项目。请先执行一次无筛选的“预览全部”。", "预览全部", self._preview_all_direct)
+        elif self.since_last_active and visible_count == 0:
+            self._show_banner("没有新导入的项目。", "查看历史未完成项", lambda: self.tabs.setCurrentIndex(1))
+        elif self.snapshot.get("orphans"):
+            n = len(self.snapshot["orphans"])
+            self._show_banner(f"提示：另有 {n:,} 项仅存在于目标目录，不计入总数且不能自证存在独立副本。", "查看目标", lambda: reveal(self.current_target_root))
+        elif self.snapshot.get("interrupted"):
+            self._show_banner("上次核对中断，未完成核验的项目暂标为待复核。", "重新核对", self.start_recheck)
+        else:
+            self.banner.hide()
+
+    def _show_banner(self, text: str, btn_text: str, action):
+        self.banner_lbl.setText(text)
+        self.banner_btn.setText(btn_text)
+        self._banner_action = action
+        self.banner.show()
+
+    def _on_banner_action(self):
+        if callable(self._banner_action):
+            self._banner_action()
+
+    def _update_bottom_bar(self, *, has_baseline: bool = True):
+        if self.check_job:
+            self.bottom_summary.setText("计算中…")
+            self.preview_btn.setEnabled(False)
+            return
+        writable = (
+            bool(self.current_target_id)
+            and bool(self.snapshot.get("online", True))
+            and bool(self.snapshot.get("confirmed", True))
+            and not bool(self.snapshot.get("unsafe"))
+            and not self.copying
+        )
+        checked_rows = [r for r in self.status_model.rows if r["item_key"] in self.status_model.checked]
+        has_extra_filter = bool(self.search_edit.text().strip() or self.exec_filter.currentData())
+        self.clear_sel_btn.setVisible(bool(checked_rows))
+
+        if checked_rows:
+            self.preview_btn.setText(f"预览归档（{len(checked_rows):,}）")
+            self.bottom_summary.setText(f"已选 {len(checked_rows):,} 项 · 点击预览后核对实际新写文件数与字节")
+        elif self.since_last_active and not has_extra_filter:
+            self.preview_btn.setText("预览新增")
+            self.bottom_summary.setText(
+                "尚未完成首次全范围归档" if not has_baseline else f"自上次归档后新增 {len(self.status_model.rows):,} 项"
+            )
+        elif not self.status_filter and not has_extra_filter:
+            self.preview_btn.setText("预览全部")
+            self.bottom_summary.setText(f"全部范围 {len(self.status_model.rows):,} 项")
+        elif self.status_filter == astat.STATUS_UNARCHIVED and not has_extra_filter:
+            self.preview_btn.setText("预览未归档")
+            self.bottom_summary.setText(f"未归档 {len(self.status_model.rows):,} 项")
+        else:
+            self.preview_btn.setText("预览当前结果")
+            self.bottom_summary.setText(f"当前筛选 {len(self.status_model.rows):,} 项（不会更新增量起点）")
+
+        can_preview = writable and bool(checked_rows or self.status_model.rows or (self.since_last_active and not has_baseline))
+        self.preview_btn.setEnabled(can_preview)
+        if not can_preview:
+            if not self.current_target_id:
+                self.preview_btn.setToolTip("请先选择归档目录")
+            elif self.snapshot.get("unsafe"):
+                self.preview_btn.setToolTip(self.snapshot.get("reason", "目标目录不安全"))
+            elif not self.snapshot.get("online", True):
+                self.preview_btn.setToolTip("目标未连接，禁止写入")
+            elif not self.snapshot.get("confirmed", True):
+                self.preview_btn.setToolTip("目标卷身份变化，请先重新确认")
+            elif self.copying:
+                self.preview_btn.setToolTip("正在执行归档任务")
+            else:
+                self.preview_btn.setToolTip("当前范围没有可预览的项目")
+        else:
+            self.preview_btn.setToolTip("")
+
+    def _clear_checked(self):
+        self.status_model.checked.clear()
+        self.status_model.layoutChanged.emit()
+        self._update_bottom_bar()
+
+    def _on_status_click(self, index: QModelIndex):
+        if index.isValid() and index.column() == 3:
+            self._open_row_action(index.row())
+
+    def _open_row_action(self, row_idx: int):
+        if not (0 <= row_idx < len(self.status_model.rows)):
+            return
+        r = self.status_model.rows[row_idx]
+        st = r["status"]
+        if st == astat.STATUS_VERIFIED and r.get("target_paths"):
+            reveal(Path(r["target_paths"][0]).parent)
+            return
+        if st == astat.STATUS_PARTIAL:
+            self._launch_dialog([r["item"]], mode=archive.MODE_COMPLETE_MISSING, scope_label="补齐缺件")
+            return
+        if st == astat.STATUS_UNARCHIVED:
+            self._launch_dialog([r["item"]], mode=archive.MODE_UNARCHIVED, scope_label="预览归档")
+            return
+        # Review: show exact reason and offer target dir / re-check.
+        warn(self, f"{Path(r['item'].main.path).name}\n\n状态：待复核\n原因：{r['reason']}\n上次核对：{r.get('checked_at') or '尚未核对'}")
+
+    def _preview_all_direct(self):
+        self.since_last_active = False
+        self.since_btn.setChecked(False)
+        self._set_status_filter("")
+        self.search_edit.clear()
+        self.exec_filter.setCurrentIndex(0)
+        self._launch_dialog(
+            [r["item"] for r in self.snapshot.get("rows", [])],
+            mode=archive.MODE_ALL,
+            scope_label="全部普通来源",
+            full_scope=True,
+        )
+
+    def open_preview(self):
+        if not self.current_target_id or self.copying:
+            return
+        checked_rows = [r for r in self.status_model.rows if r["item_key"] in self.status_model.checked]
+        has_extra = bool(self.search_edit.text().strip() or self.exec_filter.currentData())
+        if checked_rows:
+            self._launch_dialog([r["item"] for r in checked_rows], mode=archive.MODE_MANUAL, scope_label="已选项目", full_scope=False)
+        elif self.since_last_active and not has_extra:
+            self._launch_dialog(
+                [r["item"] for r in self.status_model.rows],
+                mode=archive.MODE_SINCE_LAST,
+                scope_label="上次归档后新增",
+                full_scope=True,
+            )
+        elif not self.status_filter and not has_extra:
+            self._launch_dialog(
+                [r["item"] for r in self.status_model.rows],
+                mode=archive.MODE_ALL,
+                scope_label="全部普通来源",
+                full_scope=True,
+            )
+        elif self.status_filter == astat.STATUS_UNARCHIVED and not has_extra:
+            self._launch_dialog(
+                [r["item"] for r in self.status_model.rows],
+                mode=archive.MODE_UNARCHIVED,
+                scope_label="未归档项目",
+                full_scope=False,
+            )
+        elif self.status_filter == astat.STATUS_PARTIAL and not has_extra:
+            self._launch_dialog(
+                [r["item"] for r in self.status_model.rows],
+                mode=archive.MODE_COMPLETE_MISSING,
+                scope_label="补齐缺件",
+                full_scope=False,
+            )
+        else:
+            self._launch_dialog(
+                [r["item"] for r in self.status_model.rows],
+                mode=archive.MODE_MANUAL,
+                scope_label="当前筛选结果",
+                full_scope=False,
+            )
+
+    def _launch_dialog(self, items, *, mode: str, scope_label: str, full_scope: bool = False, parent_batch_id: str = "", target_path: str = ""):
+        if self.copying:
+            return
+        self.copying = True
+        self._update_target_header()
+        self._update_bottom_bar()
+        dest = target_path or self.current_target_root
+        sid = int(self.source_box.currentData() or 0)
+        dlg = ArchiveDialog(
+            self, self.catalog, items, scope_label, dest,
+            mode=mode, entry_point="archive_center",
+            parent_batch_id=parent_batch_id, source_id=sid, full_scope=full_scope,
+        )
+        if dest:
+            dlg.prepare()
+        dlg.exec()
+        info = dlg.result_info
+        jump_bid = dlg.open_batch_requested
+        dlg.deleteLater()
+        self.copying = False
+        if info:
+            (self.catalog.folder / "last-target.txt").write_text(info["target"], encoding="utf8")
+            self.libraryChanged.emit()
+            self._reload_targets(select_path=info["target"])
+            self.reload_batches(select_batch_id=jump_bid or info.get("batch_id", ""))
+            if jump_bid:
+                self.tabs.setCurrentIndex(1)
+            else:
+                self.start_recheck()
+        else:
+            self._update_target_header()
+            self._update_bottom_bar()
+
+    # ---------- History tab ----------
+
+    def _on_tab_changed(self, idx: int):
+        if idx == 1:
+            self.reload_batches(select_batch_id=self.current_batch_id)
+
+    def reload_batches(self, select_batch_id: str = ""):
+        t_root = self.hist_target_box.currentData() or ""
+        entry = self.hist_entry_box.currentData() or ""
+        status = self.hist_status_box.currentData() or ""
+        rows = ahist.list_batches(self.catalog, target_root=t_root, entry=entry, status=status)
+        self.batch_model.set_rows(rows)
+        legacies = ahist.list_legacy_manifests(self.catalog)
+        self.legacy_btn.setText(f"打开历史清单目录（旧 CSV {len(legacies)}）" if legacies else "打开历史清单目录")
+        target_row = 0
+        if select_batch_id:
+            for i, b in enumerate(rows):
+                if b["batch_id"] == select_batch_id:
+                    target_row = i
+                    break
+        if rows:
+            self.batch_table.selectRow(target_row)
+            self._show_batch_detail(rows[target_row])
+        else:
+            self.current_batch_id = ""
+            self.detail_summary.setText("暂无匹配的归档批次")
+            self.detail_hint.clear()
+            self.scan_warn_bar.hide()
+            self.detail_model.set_rows([])
+            for b in (self.btn_open_target, self.btn_open_manifest, self.btn_retry_failed, self.btn_resume, self.btn_pending):
+                b.setEnabled(False)
+
+    def _on_batch_selected(self, current: QModelIndex, _prev: QModelIndex):
+        if current.isValid() and 0 <= current.row() < len(self.batch_model.rows):
+            self._show_batch_detail(self.batch_model.rows[current.row()])
+
+    def _show_batch_detail(self, batch: dict):
+        self.current_batch_id = batch["batch_id"]
+        parts = [
+            f"{ahist.ENTRY_LABELS.get(batch['entry'], batch['entry'])} · {ahist.BATCH_STATUS_LABELS.get(batch['status'], batch['status'])}",
+            f"已复制 {batch['copied_count']}",
+            f"已存在 {batch['existing_count']}",
+            f"部分保存 {batch['partial_count']}",
+            f"暂缓 {batch['pending_count']}",
+            f"失败 {batch['failed_count']}",
+            f"未执行 {batch['unexecuted_count']}",
+            f"新写 {batch['written_files']} 文件 / {media.human_size(batch['written_bytes'])}",
+        ]
+        self.detail_summary.setText("  ·  ".join(parts))
+        if batch.get("scan_warning"):
+            self.scan_warn_lbl.setText(batch["scan_warning"])
+            self.scan_warn_bar.show()
+        else:
+            self.scan_warn_bar.hide()
+
+        hints = []
+        target_exists = Path(batch["target_root"]).is_dir() if batch.get("target_root") else False
+        self.btn_open_target.setEnabled(target_exists)
+        if not target_exists:
+            hints.append("查看目标禁用：目标未连接")
+        self.btn_open_manifest.setEnabled(bool(batch.get("manifest_exists")))
+        if not batch.get("manifest_exists"):
+            hints.append("打开清单禁用：CSV 清单文件已不在原位（数据库记录仍完整可读）")
+        self.btn_retry_failed.setEnabled(batch["failed_count"] > 0 and target_exists and not self.copying)
+        if batch["failed_count"] == 0:
+            hints.append("仅重试失败项禁用：无失败项")
+        self.btn_resume.setEnabled(batch["unexecuted_count"] > 0 and target_exists and not self.copying)
+        if batch["unexecuted_count"] == 0:
+            hints.append("继续未完成禁用：无未执行项")
+        self.btn_pending.setEnabled(batch["pending_count"] > 0 and target_exists and not self.copying)
+        if batch["pending_count"] == 0:
+            hints.append("暂缓项预览禁用：无暂缓项")
+        self.detail_hint.setText("  ·  ".join(hints))
+
+        files = ahist.list_batch_files(self.catalog, batch["batch_id"])
+        display_rows = []
+        for f in files:
+            display_rows.append(dict(
+                role=f["role"],
+                source_path=f["source_path"],
+                dest_path=f["dest_path"],
+                size=f["size"],
+                dest_sha=f["dest_sha"],
+                status=f["status"],
+                status_label=ahist.FILE_STATUS_LABELS.get(f["status"], f["status"]),
+                verified_at=f["verified_at"],
+                error=f["error"],
+            ))
+        for it in ahist.list_batch_items(self.catalog, batch["batch_id"], result="pending"):
+            display_rows.append(dict(
+                role="item",
+                source_path=it["item_key"],
+                dest_path=it["expected_dest"],
+                size=0,
+                dest_sha="",
+                status="pending",
+                status_label="暂缓",
+                verified_at="",
+                error=it["reason"],
+            ))
+        self.detail_model.set_rows(display_rows)
+
+    def _current_batch(self) -> dict | None:
+        return ahist.get_batch(self.catalog, self.current_batch_id) if self.current_batch_id else None
+
+    def _open_batch_target(self):
+        b = self._current_batch()
+        if b and Path(b["target_root"]).is_dir():
+            reveal(b["target_root"])
+
+    def _open_batch_manifest(self):
+        b = self._current_batch()
+        if b and b.get("manifest_exists"):
+            reveal(Path(b["manifest_path"]).parent)
+
+    def _open_batch_retry(self, mode: str):
+        b = self._current_batch()
+        if not b:
+            return
+        label_txt = "仅重试失败项" if mode == archive.MODE_RETRY_FAILED else "继续未完成"
+        self._launch_dialog([], mode=mode, scope_label=label_txt, parent_batch_id=b["batch_id"], target_path=b["target_root"])
+
+    def _open_batch_pending(self):
+        b = self._current_batch()
+        if not b:
+            return
+        _, items = archive._resolve_batch_items(self.catalog, b["batch_id"], "pending")
+        if not items:
+            return warn(self, "未找到对应的暂缓项目，请先刷新图库来源")
+        self._launch_dialog(items, mode=archive.MODE_MANUAL, scope_label="解决暂缓项并预览",
+                            parent_batch_id=b["batch_id"], target_path=b["target_root"])
+
+    def _rescan_selected_batch(self):
+        b = self._current_batch()
+        if not b or not b.get("source_id") or self.check_job:
+            return
+        sid = b["source_id"]
+        bid = b["batch_id"]
+        job = Task(self, lambda ctl: self.catalog.scan(ctl, {sid}))
+        self.check_job = job
+
+        def done():
+            self.check_job = None
+            err = job.error
+            job.deleteLater()
+            if err:
+                warn(self, err)
+            else:
+                ahist.set_scan_result(self.catalog, bid, source_id=sid, scan_warning="")
+                self.libraryChanged.emit()
+            self.reload_batches(select_batch_id=bid)
+
+        job.finished.connect(done)
+        job.start()
+
+    def open_logs(self):
+        p = self.catalog.folder / "归档记录"
+        p.mkdir(exist_ok=True)
+        reveal(p)
+
+    def shutdown(self):
+        if self.check_job:
+            self.check_job.control.cancel.set()
+            self.check_job.wait(2000)

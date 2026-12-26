@@ -60,6 +60,7 @@ class SmbIncomingModel(QAbstractTableModel):
 
 class SmbTransferDialog(QDialog):
     libraryChanged = Signal()
+    openBatchRequested = Signal(str)
 
     def __init__(self, parent, catalog, *, network_fn=None, runner=None):
         super().__init__(parent)
@@ -516,13 +517,20 @@ class SmbTransferDialog(QDialog):
                     return warn(self, "未在图库中找到本次接收的文件")
                 pref = self.catalog.folder / "last-target.txt"
                 last_target = pref.read_text(encoding="utf8").strip() if pref.exists() else ""
-                dlg = ArchiveDialog(self, self.catalog, items, "本次 SMB 接收", last_target)
+                dlg = ArchiveDialog(
+                    self, self.catalog, items, "本次 SMB 接收", last_target,
+                    mode=archive.MODE_MANUAL, entry_point="transfer_smb", full_scope=False,
+                )
                 dlg.exec()
+                jump_bid = dlg.open_batch_requested
                 if dlg.result_info:
                     pref.write_text(dlg.result_info["target"], encoding="utf8")
                     self.libraryChanged.emit()
                     self.status_lbl.setText(archive.result_summary(dlg.result_info))
                 dlg.deleteLater()
+                if jump_bid:
+                    self.openBatchRequested.emit(jump_bid)
+                    self.accept()
             return
 
         if err:

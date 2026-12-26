@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (QMainWindow,QWidget,QScrollArea,QStackedWidget,QA
     QLineEdit,QSlider,QMenu,QFileDialog,QInputDialog,QMessageBox,QProgressBar,QSizePolicy,QDialog,QButtonGroup)
 
 from . import VERSION,archive,geocoder,smb,style
+from .archive_center import ArchiveCenter
 from .style import layout,panel,button,label,line,BrandMark,icon,WelcomeArt,FilterBox
 from .timeline import Timeline
 from .dialogs import (Task,SourceDialog,TimeDialog,ArchiveDialog,progress,confirm,warn,reveal,run_check)
@@ -44,6 +45,7 @@ class Window(QMainWindow):
         self.nav={}
         self.need_refresh=False
         self.startup_refresh=False
+        self._saved_wall=None
         self.root=QWidget()
         self.setCentralWidget(self.root)
         root=layout(self.root,space=0)
@@ -90,7 +92,7 @@ class Window(QMainWindow):
         self.sidebar.addLayout(self.section_label("检查与维护"))
         for key,name,glyph in [("issue","待整理","issue"),("dup","重复副本","copy"),("missing","缺失文件","missing")]:
             self.nav_btn(key,name,glyph,self.sidebar)
-        self.sidebar.addWidget(button("  归档记录",self.logs,"archive","nav","打开归档清单目录"))
+        self.nav_btn("archive_center","归档中心","archive",self.sidebar)
         self.source_btn=button("管理来源",self.manage,"source","nav")
         self.sidebar.addWidget(self.source_btn)
         self.sidebar.addStretch()
@@ -99,8 +101,15 @@ class Window(QMainWindow):
         left.addWidget(self.settings_btn)
         right=layout(vertical=True,space=0)
         root.addLayout(right,1)
-        body=layout(vertical=True,space=11,margins=(24,21,20,0))
-        right.addLayout(body,1)
+        self.page_stack=QStackedWidget()
+        right.addWidget(self.page_stack,1)
+        self.wall_page=QWidget()
+        body=layout(self.wall_page,vertical=True,space=11,margins=(24,21,20,0))
+        self.page_stack.addWidget(self.wall_page)
+        self.archive_center=ArchiveCenter(self.catalog,self)
+        self.archive_center.backRequested.connect(self.return_to_wall)
+        self.archive_center.libraryChanged.connect(self._on_icloud_library_changed)
+        self.page_stack.addWidget(self.archive_center)
         top=layout()
         self.heading=label("全部项目","title")
         self.heading.setMinimumWidth(106)
@@ -393,6 +402,7 @@ class Window(QMainWindow):
             return
         dlg=ICloudDialog(self,self.catalog)
         dlg.libraryChanged.connect(self._on_icloud_library_changed)
+        dlg.openBatchRequested.connect(self.open_archive_batch)
         dlg.exec()
         dlg.deleteLater()
 
@@ -410,8 +420,35 @@ class Window(QMainWindow):
         else:
             dlg=TransferDialog(self,self.catalog)
         dlg.libraryChanged.connect(self._on_icloud_library_changed)
+        dlg.openBatchRequested.connect(self.open_archive_batch)
         dlg.exec()
         dlg.deleteLater()
+
+    def open_archive_batch(self,batch_id):
+        self.navigate("archive_center")
+        self.archive_center.open_batch(batch_id)
+
+    def return_to_wall(self):
+        saved,self._saved_wall=self._saved_wall,None
+        if not saved:
+            self.navigate("all")
+            return
+        tab,search_txt,src_idx,state_idx,issue_idx,scroll_val,anchor_val,selected_ids=saved
+        self.tab=tab
+        self.page_stack.setCurrentWidget(self.wall_page)
+        self.mark_tab()
+        self.search.blockSignals(True)
+        self.search.setText(search_txt)
+        self.search.blockSignals(False)
+        self.timer.stop()
+        self.source_filter.setCurrentIndex(min(src_idx,self.source_filter.count()-1))
+        self.state_filter.setCurrentIndex(min(state_idx,self.state_filter.count()-1))
+        self.issue_filter.setCurrentIndex(min(issue_idx,self.issue_filter.count()-1))
+        self.filter(False)
+        self.grid.select(selected_ids)
+        self.grid.anchor=anchor_val
+        self.grid.verticalScrollBar().setValue(scroll_val)
+        self.grid.setFocus()
 
     def _on_icloud_library_changed(self):
         self.update_sources()
@@ -426,6 +463,7 @@ class Window(QMainWindow):
             style.refresh_icons(self)
             self.search_action.setIcon(icon("search",style.MUTED))
             self.grid.refresh_theme()
+            self.archive_center.refresh_theme()
             for dlg in self.findChildren(SettingsDialog):
                 dlg.refresh_theme()
             for dlg in self.findChildren(ICloudDialog):
@@ -438,6 +476,25 @@ class Window(QMainWindow):
                 dlg.refresh_theme()
 
     def navigate(self,tab):
+        if tab=="archive_center":
+            if self.tab!="archive_center":
+                self._saved_wall=(
+                    self.tab,
+                    self.search.text(),
+                    self.source_filter.currentIndex(),
+                    self.state_filter.currentIndex(),
+                    self.issue_filter.currentIndex(),
+                    self.grid.verticalScrollBar().value(),
+                    self.grid.anchor,
+                    set(self.grid.selected),
+                )
+            self.tab="archive_center"
+            self.mark_tab()
+            self.all_btn.setVisible(False)
+            self.page_stack.setCurrentWidget(self.archive_center)
+            self.archive_center.activate()
+            return
+        self.page_stack.setCurrentWidget(self.wall_page)
         if "missing" in (tab,self.tab):
             self.grid.select(set())
         self.tab=tab
@@ -547,7 +604,7 @@ class Window(QMainWindow):
         self.update_filter_bar(empty,by_import)
         self.search.setVisible(not empty)
         self.refresh.setVisible(not empty)
-        self.all_btn.setVisible(bool(rows) and self.tab!="missing")
+        self.all_btn.setVisible(bool(rows) and self.tab not in ("missing","archive_center"))
         self.archive_button.setEnabled(bool(rows or self.grid.selected) and self.tab!="missing" and not self.job)
         if empty:
             self.stack.setCurrentWidget(self.welcome)
@@ -979,7 +1036,21 @@ class Window(QMainWindow):
             outside=len(self.grid.selected.difference(it.id for it in self.grid.data))
             if outside and not confirm(self,"核对选择范围",f"已选项目中有 {outside} 项在当前视图之外。将全部 {len(items)} 项放入预览吗？","继续预览"):
                 return
-        dlg=ArchiveDialog(self,self.catalog,items,"已选项目" if self.grid.selected else "当前筛选范围",path)
+        full_scope=(
+            not self.grid.selected
+            and self.tab=="all"
+            and not self.search.text().strip()
+            and not self.source_filter.currentData()
+            and not self.state_filter.currentData()
+        )
+        dlg=ArchiveDialog(
+            self,self.catalog,items,
+            "已选项目" if self.grid.selected else "当前筛选范围",path,
+            mode=archive.MODE_ALL if full_scope else archive.MODE_MANUAL,
+            entry_point="library",
+            source_id=int(self.source_filter.currentData() or 0),
+            full_scope=full_scope,
+        )
         dlg.exec()
         if dlg.result_info:
             pref.write_text(dlg.result_info["target"],encoding="utf8")
@@ -987,7 +1058,10 @@ class Window(QMainWindow):
             self.update_sources()
             self.grid.select(set())
             self.reload()
+        jump_bid=dlg.open_batch_requested
         dlg.deleteLater()
+        if jump_bid:
+            self.open_archive_batch(jump_bid)
 
     def show_help(self):
         QMessageBox.information(self,"使用帮助  ·  "+VERSION,
@@ -999,11 +1073,12 @@ class Window(QMainWindow):
             "图库记录和缓存保存在本机。iCloud 盘点不登录 Apple 账户，仅读取本机可见目录状态。")
 
     def closeEvent(self,event):
-        if self.job or self.loading or self.geocoding:
+        if self.job or self.loading or self.geocoding or self.archive_center.is_busy():
             if self.geocoding:
                 self.geocoding.control.cancel.set()
             if self.job:
                 self.job.control.cancel.set()
+            self.archive_center.shutdown()
             self.status.setText("正在安全结束任务…")
             event.ignore()
             QTimer.singleShot(400,self.close)

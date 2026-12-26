@@ -184,6 +184,7 @@ class TransferModel(QAbstractTableModel):
 
 class TransferDialog(QDialog):
     libraryChanged = Signal()
+    openBatchRequested = Signal(str)
     _refreshSignal = Signal()
     _timeoutSignal = Signal()
 
@@ -550,13 +551,20 @@ class TransferDialog(QDialog):
                 return warn(self, "未在图库中找到本次接收的文件")
             pref = self.catalog.folder / "last-target.txt"
             last_target = pref.read_text(encoding="utf8").strip() if pref.exists() else ""
-            dlg = ArchiveDialog(self, self.catalog, items, "本次手机传图", last_target)
+            dlg = ArchiveDialog(
+                self, self.catalog, items, "本次手机传图", last_target,
+                mode=archive.MODE_MANUAL, entry_point="transfer_lan", full_scope=False,
+            )
             dlg.exec()
+            jump_bid = dlg.open_batch_requested
             if dlg.result_info:
                 pref.write_text(dlg.result_info["target"], encoding="utf8")
                 self.libraryChanged.emit()
                 self.status_lbl.setText(archive.result_summary(dlg.result_info))
             dlg.deleteLater()
+            if jump_bid:
+                self.openBatchRequested.emit(jump_bid)
+                self.accept()
 
     def import_received(self):
         self._ensure_source_and_scan(False)

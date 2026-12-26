@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QSpinBox, QSplitter, QSizePolicy, QInputDialog, QGridLayout,
 )
 
-from . import icloud, media, style
+from . import archive, icloud, media, style
 from .dialogs import Task, ArchiveDialog, progress, confirm, warn, reveal
 from .library import normalized
 from .style import layout, panel, button, label, line, FilterBox
@@ -285,6 +285,7 @@ class BatchItemModel(QAbstractTableModel):
 
 class ICloudDialog(QDialog):
     libraryChanged = Signal()
+    openBatchRequested = Signal(str)
 
     def __init__(self, parent, catalog):
         super().__init__(parent)
@@ -1035,15 +1036,24 @@ class ICloudDialog(QDialog):
         items = [it for it in self.catalog.all_items() if any(normalized(f.path) in ready_keys for f in it.files)]
         if not items:
             return warn(self, "未在本地图库中找到对应已下载文件，请先刷新来源")
-        dlg = ArchiveDialog(self, self.catalog, items, "iCloud 本批已就绪", self.archive_target)
+        dlg = ArchiveDialog(
+            self, self.catalog, items, "iCloud 本批已就绪", self.archive_target,
+            mode=archive.MODE_MANUAL, entry_point="icloud", full_scope=False,
+        )
         dlg.exec()
+        jump_bid = dlg.open_batch_requested
         if dlg.result_info:
             self.archive_target = dlg.result_info["target"]
             self.target_edit.setText(self.archive_target)
             self.pref_file.write_text(self.archive_target, encoding="utf8")
             self.libraryChanged.emit()
+            self.status_lbl.setText(archive.result_summary(dlg.result_info))
             target = self.archive_target
             dlg.deleteLater()
+            if jump_bid:
+                self.openBatchRequested.emit(jump_bid)
+                self.accept()
+                return
             self.start_task("compare", lambda ctl: icloud.compare_entries(self.catalog, None, target, control=ctl))
             return
         dlg.deleteLater()
