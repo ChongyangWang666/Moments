@@ -6,7 +6,7 @@ import traceback
 
 from PySide6.QtGui import QFontDatabase,QWheelEvent,QKeyEvent
 from PySide6.QtCore import Qt,QPoint,QTimer,QPointF,QRect,QEvent
-from PySide6.QtWidgets import QPushButton
+from PySide6.QtWidgets import QPushButton,QTextEdit
 from PySide6.QtTest import QTest
 from moments.library import Catalog,Control
 from moments.window import Window
@@ -59,7 +59,30 @@ def run(app):
             wait(lambda: not win.job and not win.loading and len(win.grid.cache)>=6)
             assert len(win.items)==15
             shot(win,"timeline")
-            assert win.heading.font().family()==win.sort.font().family()==win.group.font().family()
+            assert win.group.checkedId()==1 and not win.filters.isVisible()
+            win.nav["recent"][0].click()
+            assert win.grid.by_import
+            win.navigate("all")
+            win.source_filter.setCurrentIndex(1)
+            win.state_filter.setCurrentIndex(1)
+            win.filter()
+            win.grid.select({win.grid.data[0].id,win.grid.data[2].id})
+            shot(win,"overview")
+            win.reset_filters()
+            assert not win.grid.selected
+            win.group.button(0).click()
+            grid=win.grid
+            QTest.mouseClick(grid.viewport(),Qt.LeftButton,pos=QPoint(grid.w-14,60))
+            assert grid.selected=={grid.data[0].id}
+            QTest.keyClick(grid,Qt.Key_Down)
+            assert grid.anchor==2
+            QTest.keyClick(grid,Qt.Key_Up)
+            assert grid.anchor==0
+            grid.select(set())
+            for expected in (True,False):
+                QTest.mouseClick(grid.viewport(),Qt.LeftButton,pos=QPoint(grid.w-14,44+grid.h-18))
+                assert grid.data[0].favorite==expected and not grid.selected
+            assert win.heading.font().family()==win.sort.font().family()==win.group.button(0).font().family()
             item=win.grid.data[0]
             assert item.kind=="live"
             opened=[]
@@ -122,12 +145,13 @@ def run(app):
             # excludes pure offline items from 待整理, and shows issue sub-filter & sidebar counts.
             assert win.heading.text()=="全部项目"
             win.sort.setCurrentIndex(1)
-            win.group.setCurrentIndex(1)
+            win.group.button(1).click()
             win.source_filter.setCurrentIndex(1)
             win.navigate("issue")
+            win.filter_btn.click()
             assert win.state_filter.isHidden() and win.issue_filter.isVisible()
             assert win.source_filter.currentIndex()==0 and win.state_filter.currentIndex()==0
-            assert win.sort.currentIndex()==1 and win.group.currentIndex()==1
+            assert win.sort.currentIndex()==1 and win.group.checkedId()==1
             assert len(win.grid.data)==1 and win.grid.data[0].issue_category=="date"
             assert "1" in win.nav["issue"][0].text() and "1" in win.nav["dup"][0].text()
             shot(win,"issue-view")
@@ -140,9 +164,10 @@ def run(app):
             win.navigate("missing")
             assert win.state_filter.isHidden() and win.issue_filter.isHidden()
             win.sort.setCurrentIndex(0)
-            win.group.setCurrentIndex(0)
+            win.group.button(0).click()
             win.navigate("all")
             assert win.state_filter.isVisible() and win.issue_filter.isHidden()
+            win.filter_btn.click()
             assert win.issue_filter.currentIndex()==0 and win.state_filter.currentIndex()==0
             # Verify batch recycle dialog, Esc cancel, Enter confirm (skipping offline item), and restore.
             batch_photo=next(it for it in win.items if it.available and it.kind=="photo" and not it.duplicates)
@@ -459,7 +484,10 @@ def run(app):
             tdlg.dir_edit.setText(str(recv_dir))
             tdlg.open_dir_btn.setEnabled(True)
             tdlg.show()
-            tdlg.start_session()
+            from functools import partial
+            from unittest.mock import patch
+            with patch.object(transfer,"TransferSession",partial(transfer.TransferSession,bind_host="127.0.0.1")):
+                tdlg.start_session()
             assert tdlg.session and not tdlg.session.stopped
             assert not tdlg.qr_label.pixmap().isNull()
             shot(tdlg,"transfer-light")
@@ -541,6 +569,62 @@ def run(app):
             assert len(again.grid.data)==15
             again.close()
             wait(lambda:not again.grid.jobs)
+            # Two copies, one selected source. Check the actual viewer and Delete confirmation.
+            a,b=root/"来源A",root/"来源B"
+            a.mkdir()
+            b.mkdir()
+            still(a/"shared.jpg")
+            other=b/"shared.jpg"
+            other.write_bytes((a/"shared.jpg").read_bytes())
+            sc=Catalog(root/"scope-db")
+            sc.add_source(a)
+            sid=sc.add_source(b)
+            sw=Window(sc)
+            sw.show()
+            wait(lambda:not sw.startup_refresh and not sw.loading and not sw.job)
+            sw.filter_btn.click()
+            sw.source_filter.setCurrentIndex(sw.source_filter.findData(sid))
+            sw.filter()
+            assert len(sw.grid.data)==1 and sw.chips[sw.source_filter].isVisible()
+            viewed=[]
+            def check_source():
+                dlg=app.activeModalWidget()
+                if isinstance(dlg,Viewer):
+                    viewed.append(dlg.current.main.path)
+                if dlg:
+                    dlg.reject()
+            QTimer.singleShot(100,check_source)
+            QTest.mouseDClick(sw.grid.viewport(),Qt.LeftButton,pos=QPoint(65,105))
+            assert viewed==[str(other.resolve())]
+            sw.grid.select({sw.grid.data[0].id})
+            paths=[]
+            def check_paths():
+                dlg=app.activeModalWidget()
+                if dlg:
+                    paths.extend(w.toPlainText() for w in dlg.findChildren(QTextEdit))
+                    dlg.reject()
+            QTimer.singleShot(100,check_paths)
+            QTest.keyClick(sw.grid,Qt.Key_Delete)
+            assert paths==viewed and other.read_bytes()==(a/"shared.jpg").read_bytes()
+            sw.chips[sw.source_filter].click()
+            assert not sw.grid.selected and not sw.source_filter.currentData()
+            with sc.db() as db:
+                db.execute("UPDATE sources SET status='离线' WHERE id=?",(sid,))
+                db.execute("UPDATE files SET available=0 WHERE source=?",(sid,))
+            sw.update_sources()
+            sw.reload()
+            wait(lambda:not sw.loading)
+            sw.source_filter.setCurrentIndex(sw.source_filter.findData(sid))
+            sw.state_filter.setCurrentIndex(1)
+            sw.filter()
+            assert not sw.grid.data
+            sw.state_filter.setCurrentIndex(2)
+            sw.filter()
+            assert len(sw.grid.data)==1 and sw.grid.data[0].issue=="来源离线"
+            sw.grid.select({sw.grid.data[0].id})
+            assert not sw.del_btn.isEnabled()
+            sw.close()
+            wait(lambda:not sw.grid.jobs)
         return 0
     except Exception:
         traceback.print_exc()

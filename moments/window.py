@@ -5,7 +5,7 @@ import os
 from PySide6.QtCore import Qt,QTimer,QSize,QUrl
 from PySide6.QtGui import QAction,QKeySequence,QShortcut
 from PySide6.QtWidgets import (QMainWindow,QWidget,QScrollArea,QStackedWidget,QApplication,
-    QLineEdit,QSlider,QMenu,QFileDialog,QInputDialog,QMessageBox,QProgressBar,QSizePolicy,QDialog)
+    QLineEdit,QSlider,QMenu,QFileDialog,QInputDialog,QMessageBox,QProgressBar,QSizePolicy,QDialog,QButtonGroup)
 
 from . import VERSION,archive,geocoder,smb,style
 from .style import layout,panel,button,label,line,BrandMark,icon,WelcomeArt,FilterBox
@@ -61,46 +61,39 @@ class Window(QMainWindow):
         menu.setObjectName("leftMenu")
         scroll.setWidget(menu)
         left.addWidget(scroll,1)
-        self.sidebar=layout(menu,True,1)
-        self.sidebar.addLayout(self.section_label("图库"))
-        for key,name,glyph in [("all","全部项目","all"),("photo","照片","photo"),
-                                ("live","实况照片","live"),("video","视频","video")]:
-            self.nav_btn(key,name,glyph,self.sidebar)
-        self.sidebar.addSpacing(3)
-        self.sidebar.addWidget(line())
-        self.sidebar.addLayout(self.section_label("收藏与分类"))
+        self.sidebar=layout(menu,True,2)
+        self.nav_btn("all","全部项目","all",self.sidebar)
+        self.nav_btn("recent","最近导入","clock",self.sidebar)
         self.nav_btn("favorite","个人收藏","heart",self.sidebar)
         self.collections={}
-        self.group_icons=[]
+        self.collection_btn=button("  相册与标签",self.toggle_collections,"album","nav","展开或收起相册与标签")
+        self.sidebar.addWidget(self.collection_btn)
+        self.collection_panel,section=panel("",True,1,(14,0,0,3))
+        self.sidebar.addWidget(self.collection_panel)
         for k,name in [("album","相册"),("tag","标签")]:
-            row=layout(space=0,margins=(10,2,3,0))
-            glyph=label()
-            glyph.setFixedSize(17,17)
-            glyph.setScaledContents(True)
-            glyph.setPixmap(icon(k,style.MUTED).pixmap(34,34))
-            self.group_icons.append((glyph,k))
-            row.addWidget(glyph)
-            row.addSpacing(12)
-            row.addWidget(label(name,"muted"),1)
+            row=layout(space=0,margins=(6,0,0,0))
+            row.addWidget(label(name,"tiny"),1)
             row.addWidget(button("",lambda k=k:self.create_label(k),"plus","flat","新建"+name))
-            self.sidebar.addLayout(row)
+            section.addLayout(row)
             self.collections[k]=layout(vertical=True,space=1)
-            self.sidebar.addLayout(self.collections[k])
-        self.sidebar.addSpacing(3)
+            section.addLayout(self.collections[k])
+        self.collection_panel.hide()
+        self.sidebar.addSpacing(7)
         self.sidebar.addWidget(line())
+        self.sidebar.addSpacing(5)
+        self.sidebar.addLayout(self.section_label("媒体类型"))
+        for key,name,glyph in [("photo","照片","photo"),("live","实况照片","live"),("video","视频","video")]:
+            self.nav_btn(key,name,glyph,self.sidebar)
+        self.sidebar.addSpacing(7)
+        self.sidebar.addWidget(line())
+        self.sidebar.addSpacing(5)
         self.sidebar.addLayout(self.section_label("检查与维护"))
         for key,name,glyph in [("issue","待整理","issue"),("dup","重复副本","copy"),("missing","缺失文件","missing")]:
             self.nav_btn(key,name,glyph,self.sidebar)
-        self.sidebar.addStretch()
-        left.addWidget(line())
-        self.transfer_btn=button("  手机传图",self.open_transfer,"phone","nav","临时局域网扫码接收手机照片与视频，关窗即关闭")
-        left.addWidget(self.transfer_btn)
-        self.icloud_btn=button("  iCloud 盘点",self.open_icloud,"cloud","nav","查看云端可见状态、与本地比对并分批下载")
-        left.addWidget(self.icloud_btn)
+        self.sidebar.addWidget(button("  归档记录",self.logs,"archive","nav","打开归档清单目录"))
         self.source_btn=button("管理来源",self.manage,"source","nav")
-        left.addWidget(self.source_btn)
-        self.archive_button=button("归档",self.archive,"archive","primary","按拍摄年月复制，保留原件并自动关联归档目录")
-        left.addWidget(self.archive_button)
+        self.sidebar.addWidget(self.source_btn)
+        self.sidebar.addStretch()
         left.addWidget(line())
         self.settings_btn=button("  设置",self.open_settings,"settings","nav","外观配色、播放与偏好设置 · Ctrl+,")
         left.addWidget(self.settings_btn)
@@ -110,31 +103,37 @@ class Window(QMainWindow):
         right.addLayout(body,1)
         top=layout()
         self.heading=label("全部项目","title")
-        self.heading.setMinimumWidth(90)
+        self.heading.setMinimumWidth(106)
         self.heading.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
         top.addWidget(self.heading,1)
         self.search=QLineEdit()
         self.search.setPlaceholderText("搜索文件名、地点、标签或日期")
         self.search_action=self.search.addAction(icon("search"),QLineEdit.LeadingPosition)
         self.search.setClearButtonEnabled(True)
-        self.search.setMaximumWidth(270)
+        self.search.setMaximumWidth(310)
         self.search.setMinimumWidth(178)
         self.timer=QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.filter)
         self.search.textChanged.connect(lambda:self.timer.start(200))
         top.addWidget(self.search,2)
-        self.refresh=button("",self.scan,"refresh","","刷新全部来源 · F5")
-        top.addWidget(self.refresh)
-        self.add_btn=button("添加文件夹",self.choose,"plus","primary","添加本地或已下载的照片文件夹 · Ctrl+O")
+        self.filter_btn=button("筛选",None,"options","filterToggle","排序、来源、状态和日期跳转")
+        self.filter_btn.setCheckable(True)
+        top.addWidget(self.filter_btn)
+        self.add_btn=button("导入",None,"plus","primary","添加文件夹、手机传图或 iCloud 盘点")
+        self.import_menu=QMenu(self)
+        self.import_menu.addAction("添加文件夹…\tCtrl+O",self.choose)
+        self.import_menu.addAction("手机传图…",self.open_transfer)
+        self.import_menu.addAction("iCloud 盘点…",self.open_icloud)
+        self.add_btn.setMenu(self.import_menu)
         top.addWidget(self.add_btn)
-        top.addWidget(button("",self.more,"options","","更多操作"))
+        top.addWidget(button("",self.more,"more","flat","更多操作"))
         body.addLayout(top)
-        self.filters,row=panel()
+        self.filters,row=panel("toolbar",False,8,(10,7,10,7))
+        self.filters.hide()
+        self.filter_btn.toggled.connect(self.filters.setVisible)
         self.sort=FilterBox()
         self.sort.addItems(["拍摄时间 ↓","拍摄时间 ↑","导入批次 ↓"])
-        self.group=FilterBox()
-        self.group.addItems(["按日","按月","按年"])
         self.source_filter=FilterBox()
         self.source_filter.setMaximumWidth(138)
         self.state_filter=FilterBox()
@@ -157,34 +156,60 @@ class Window(QMainWindow):
         self.jump=FilterBox()
         self.jump.setMinimumWidth(114)
         self.jump.activated.connect(self.go_to)
-        for w in (self.sort,self.group,self.source_filter,self.state_filter,self.issue_filter,self.jump):
+        for w in (self.sort,self.source_filter,self.state_filter,self.issue_filter,self.jump):
             row.addWidget(w)
-        for w in (self.sort,self.group,self.source_filter,self.state_filter,self.issue_filter):
+        for w in (self.sort,self.source_filter,self.state_filter,self.issue_filter):
             w.activated.connect(lambda *_:self.filter())
         row.addStretch()
+        row.addWidget(button("重置",self.reset_filters,role="flat",tip="重置筛选、搜索和排序"))
+        body.addWidget(self.filters)
+        self.summary,strip=panel("",False,6,(3,0,0,0))
         self.count=label("","muted")
-        row.addWidget(self.count)
+        strip.addWidget(self.count)
+        strip.addSpacing(4)
+        self.chips={}
+        for selector in (self.source_filter,self.state_filter,self.issue_filter,self.sort):
+            chip=button("",lambda w=selector:self.clear_condition(w),role="chip")
+            self.chips[selector]=chip
+            strip.addWidget(chip)
+        strip.addStretch()
+        self.group=QButtonGroup(self)
+        for index,name in [(2,"年"),(1,"月"),(0,"日")]:
+            segment=button(name,role="segment",tip="按"+name+"分组")
+            segment.setCheckable(True)
+            self.group.addButton(segment,index)
+            strip.addWidget(segment)
+        self.group.button(1).setChecked(True)
+        self.group.idClicked.connect(lambda _:self.filter())
+        strip.addSpacing(8)
         zoom=QSlider(Qt.Horizontal)
         zoom.setRange(115,310)
         zoom.setValue(174)
-        zoom.setMaximumWidth(110)
-        zoom.setMinimumWidth(50)
+        zoom.setMaximumWidth(102)
+        zoom.setMinimumWidth(48)
         zoom.setToolTip("调整缩略图大小")
-        row.addWidget(zoom)
-        body.addWidget(self.filters)
-        self.actions,bar=panel("toolbar",False,5,(7,4,7,4))
+        zoom.setAccessibleName("缩略图大小")
+        strip.addWidget(zoom)
+        body.addWidget(self.summary)
+        self.actions,bar=panel("toolbar",False,4,(12,6,8,6))
         self.selection=label("","accent")
         bar.addWidget(self.selection,1)
         self.fav_btn=button("收藏",self.favorite,"heart","flat")
         bar.addWidget(self.fav_btn)
         bar.addWidget(button("相册 / 标签",self.tag_menu,"album","flat"))
-        bar.addWidget(button("校时",self.correct,"clock","flat"))
-        self.pair_button=button("配对",self.pair,"link","flat")
-        bar.addWidget(self.pair_button)
-        bar.addWidget(button("归档",self.archive,"archive","flat"))
-        self.del_btn=button("删除",self.delete_selected,"trash","flat","移入系统回收站 · Delete")
-        bar.addWidget(self.del_btn)
-        bar.addWidget(button("",lambda:self.grid.select(set()),"close","flat","清除选择"))
+        self.archive_button=button("归档",self.archive,"archive","flat","按年月复制并校验，保留原件")
+        bar.addWidget(self.archive_button)
+        self.selection_menu=QMenu(self)
+        self.restrict_action=self.selection_menu.addAction("仅保留当前范围",self.restrict_selection)
+        self.selection_menu.addAction("校时…",self.correct)
+        self.pair_button=self.selection_menu.addAction("配对",self.pair)
+        self.selection_menu.addSeparator()
+        self.del_btn=self.selection_menu.addAction("删除…\tDelete",self.delete_selected)
+        options=button("更多",role="flat")
+        options.setMenu(self.selection_menu)
+        bar.addWidget(options)
+        bar.addStretch(1)
+        bar.addWidget(button("清空选择",lambda:self.grid.select(set()),role="flat",tip="清空所有选择 · Esc"))
         self.stack=QStackedWidget()
         body.addWidget(self.stack,1)
         body.addWidget(self.actions)
@@ -202,6 +227,7 @@ class Window(QMainWindow):
         self.start=button("添加照片文件夹",self.choose,"folder","primary","支持拖入多个本地文件夹 · 仅建立索引")
         self.start.setMinimumSize(196,43)
         center.addWidget(self.start,0,Qt.AlignCenter)
+        center.addWidget(label("或拖入文件夹。只建立索引，原片留在原处。","muted"),0,Qt.AlignCenter)
         center.addStretch(2)
         self.stack.addWidget(self.welcome)
         self.tip=label("","muted")
@@ -212,6 +238,8 @@ class Window(QMainWindow):
         self.progress.hide()
         right.addWidget(self.progress)
         status,row=panel("status",False,8,(21,4,16,4))
+        self.refresh=button("",self.scan,"refresh","flat","刷新全部来源 · F5")
+        row.addWidget(self.refresh)
         self.status=label("","tiny")
         self.status.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
         row.addWidget(self.status,1)
@@ -245,6 +273,48 @@ class Window(QMainWindow):
             self.stack.setCurrentWidget(self.tip)
             self.tip.setText("正在载入本机图库…")
             self.reload()
+
+    def toggle_collections(self):
+        self.collection_panel.setVisible(self.collection_panel.isHidden())
+        self.update_collection_title()
+
+    def update_collection_title(self):
+        self.collection_btn.setText("  相册与标签    "+("›" if self.collection_panel.isHidden() else "−"))
+
+    def restrict_selection(self):
+        self.grid.select(self.grid.selected.intersection(it.id for it in self.grid.data))
+
+    def clear_condition(self,selector):
+        selector.setCurrentIndex(0)
+        self.filter()
+
+    def reset_filters(self):
+        self.search.clear()
+        self.timer.stop()
+        for selector in self.chips:
+            selector.setCurrentIndex(0)
+        self.filter()
+
+    def update_filter_bar(self,empty,by_import):
+        self.filter_btn.setVisible(not empty)
+        self.filters.setVisible(not empty and self.filter_btn.isChecked())
+        self.summary.setVisible(not empty)
+        self.state_filter.setVisible(self.tab not in ("missing","issue"))
+        self.issue_filter.setVisible(self.tab=="issue")
+        self.sort.setVisible(self.tab!="recent")
+        for segment in self.group.buttons():
+            segment.setVisible(not by_import)
+        active=0
+        for selector,chip in self.chips.items():
+            enabled=not selector.isHidden() and selector.currentIndex()>0
+            chip.setVisible(enabled)
+            if enabled:
+                active+=1
+                text=selector.currentText()
+                chip.setText(chip.fontMetrics().elidedText(text,Qt.ElideRight,108)+"  ×")
+                chip.setToolTip("移除筛选 · "+(selector.currentData(Qt.ToolTipRole) or text))
+        self.source_filter.setToolTip(self.source_filter.currentData(Qt.ToolTipRole) or "全部来源")
+        self.filter_btn.setText(" 筛选"+(f"  {active}" if active else ""))
 
     def section_label(self,text):
         row=layout(margins=(10,2,3,0))
@@ -295,6 +365,7 @@ class Window(QMainWindow):
             while box.count():
                 box.takeAt(0).widget().deleteLater()
         self.labels=self.catalog.labels()
+        self.update_collection_title()
         for lid,k,name in self.labels:
             b=self.nav_btn(lid,name,k,self.collections[k])
             b.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -354,8 +425,6 @@ class Window(QMainWindow):
             self.mark_tab()
             style.refresh_icons(self)
             self.search_action.setIcon(icon("search",style.MUTED))
-            for glyph,k in self.group_icons:
-                glyph.setPixmap(icon(k,style.MUTED).pixmap(34,34))
             self.grid.refresh_theme()
             for dlg in self.findChildren(SettingsDialog):
                 dlg.refresh_theme()
@@ -455,17 +524,16 @@ class Window(QMainWindow):
             if term and term not in it.stamp and not (tagmatches and tagmatches.intersection(it.labels)):
                 return term in it.issue or any(matches(f) for f in it.files if not sid or f.source==sid)
             return True
-        by_import=self.sort.currentIndex()==2
+        by_import=self.tab=="recent" or self.sort.currentIndex()==2
         rows=[it for it in self.scope_items if include(it)]
-        desc=self.sort.currentIndex()!=1
+        desc=by_import or self.sort.currentIndex()!=1
         def order(it):
             t=it.main.imported if by_import else it.stamp
             return t or ("" if desc else "~"),it.id
         rows.sort(key=order,reverse=desc)
-        mode=[10,7,4][self.group.currentIndex()]
+        mode=[10,7,4][self.group.checkedId()]
         if by_import:
             mode=19
-        self.group.setDisabled(by_import)
         self.grid.set_items(rows,mode,by_import,reset)
         self.jump.clear()
         self.jump.addItem("跳转日期",None)
@@ -476,13 +544,10 @@ class Window(QMainWindow):
             self.lookup_places(unresolved)
         self.count.setText(f"{len(rows):,} 项"+(" · 匹配地点中" if unresolved else ""))
         empty=not self.sources and not self.items
-        self.filters.setVisible(not empty)
+        self.update_filter_bar(empty,by_import)
         self.search.setVisible(not empty)
-        self.add_btn.setVisible(not empty)
         self.refresh.setVisible(not empty)
         self.all_btn.setVisible(bool(rows) and self.tab!="missing")
-        self.state_filter.setVisible(self.tab not in ("missing","issue"))
-        self.issue_filter.setVisible(self.tab=="issue")
         self.archive_button.setEnabled(bool(rows or self.grid.selected) and self.tab!="missing" and not self.job)
         if empty:
             self.stack.setCurrentWidget(self.welcome)
@@ -525,7 +590,8 @@ class Window(QMainWindow):
             return
         items=self.chosen()
         outside=len(self.grid.selected.difference(it.id for it in self.grid.data))
-        self.selection.setText(f"已选 {len(items):,} 项"+(f"（含其他视图 {outside}）" if outside else ""))
+        self.restrict_action.setVisible(bool(outside))
+        self.selection.setText(f"已选 {len(items):,} 项"+(f"（视图外 {outside}）" if outside else ""))
         self.fav_btn.setText("取消收藏" if all(it.favorite for it in items) else "收藏")
         can_pair=(len(items)==1 and (items[0].kind=="live" or items[0].candidate)) or (
             len(items)==2 and {it.kind for it in items}=={"photo","video"})
@@ -672,6 +738,7 @@ class Window(QMainWindow):
             return
         try:
             lid=self.catalog.new_label(k,name)
+            self.collection_panel.show()
             self.rebuild_labels()
             if attach or (self.grid.selected and confirm(self,"加入所选项目",f"将已选的 {len(self.grid.selected)} 项加入“{name}”吗？","加入")):
                 self.apply_label(lid,True)
@@ -775,7 +842,10 @@ class Window(QMainWindow):
                 self.reload()
                 return
             self.filter(False)
-            self.grid.scroll_to_index(index)
+            if self.grid.data:
+                self.grid.anchor=min(index,len(self.grid.data)-1)
+                self.grid.scroll_to_index(self.grid.anchor)
+                self.grid.setFocus()
 
     def context(self,index,pos):
         menu=QMenu(self)
@@ -869,6 +939,7 @@ class Window(QMainWindow):
 
     def more(self):
         menu=QMenu(self)
+        menu.addAction("归档…",self.archive).setEnabled(bool(self.grid.data or self.grid.selected) and self.tab!="missing" and not self.job)
         menu.addAction("设置…\tCtrl+,",self.open_settings)
         menu.addAction("iCloud 盘点与分批下载…",self.open_icloud)
         menu.addAction("手机传图（无线导入）…",self.open_transfer)
@@ -920,9 +991,9 @@ class Window(QMainWindow):
 
     def show_help(self):
         QMessageBox.information(self,"使用帮助  ·  "+VERSION,
-            "1   添加或拖入本地文件夹。iCloud 网页原片请先下载并解压。外接盘变动后按 F5 刷新。\n\n"
+            "1   点击“导入”或拖入本地文件夹。iCloud 网页原片请先下载并解压。外接盘变动后按 F5 刷新。\n\n"
             "2   双击打开。滚轮或左右键翻页，Ctrl + 滚轮缩放，长按照片或按住空格播放实况，F 收藏，Delete 确认删除（Enter 确认，Esc 取消），F11 全屏，Esc 返回。\n\n"
-            "3   单击选中，Ctrl 多选，Shift 连选，“全选当前范围”/ Ctrl+A 再次点击可取消全选，Esc 清空。切换左侧视图自动重置筛选（保留排序、分组与缩放）。“全部项目”等视图可通过“全部状态”筛选在线或离线；“待整理”排除纯离线项，支持按问题类型筛选。选中后可在选择栏点击“删除”、右键或按 Delete 批量移入回收站。右键看详情、校时、管理实况。选中一张照片和一个视频可手动配对。按 Ctrl+, 打开设置切换配色与解码方式。\n\n"
+            "3   单击选中，Ctrl 多选，Shift 连选，“全选当前范围”/ Ctrl+A 再次点击可取消全选，Esc 清空。切换左侧视图自动重置筛选（保留排序、分组与缩放）。“全部项目”等视图可通过“筛选 → 全部状态”筛选在线或离线；“待整理”排除纯离线项，支持按问题类型筛选。选中后可在选择栏点击“更多 → 删除”、右键或按 Delete 批量移入回收站。右键看详情、校时、管理实况。选中一张照片和一个视频可手动配对。按 Ctrl+, 打开设置切换配色与解码方式。\n\n"
             "4   按年月归档默认使用已选项目，未选择时使用当前筛选结果。预览后确认才复制。日期未知、实况缺件默认暂缓。\n\n"
             "5   归档目录会自动加入来源。详情中可逐份移入回收站。外部删除全部副本后，刷新可在“缺失文件”中查看。\n\n"
             "图库记录和缓存保存在本机。iCloud 盘点不登录 Apple 账户，仅读取本机可见目录状态。")

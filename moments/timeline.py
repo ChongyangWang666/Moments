@@ -65,7 +65,7 @@ class Timeline(QAbstractScrollArea):
         self.date_mode=10
         self.by_import=False
         self.thumb=174
-        self.gap=7
+        self.gap=6
         self.hover=-1
         self.cache=OrderedDict()
         self.jobs={}
@@ -118,7 +118,7 @@ class Timeline(QAbstractScrollArea):
         width=max(1,self.viewport().width()-8)
         self.cols=max(1,(width+self.gap)//(self.thumb+self.gap))
         self.w=(width-(self.cols-1)*self.gap)//self.cols
-        self.h=max(44,round(self.w*.81))
+        self.h=max(68,round(self.w*.72))
         self.rows=[]
         self.offsets=[]
         self.start_y={}
@@ -252,29 +252,37 @@ class Timeline(QAbstractScrollArea):
             s=max(w/iw,h/ih)
             p.drawImage(QRectF(rect),image,QRectF((iw-w/s)/2,(ih-h/s)/2,w/s,h/s))
         if on:
-            p.fillRect(rect,QColor(40,95,187,40))
+            tint=QColor(style.ACCENT)
+            tint.setAlpha(34)
+            p.fillRect(rect,tint)
+        copies=item.copy_badge
         grad=QLinearGradient(0,y,0,y+h)
-        grad.setColorAt(0,QColor(4,19,28,112 if item.kind=="live" or item.favorite or hover else 12))
+        grad.setColorAt(0,QColor(4,19,28,112 if item.kind=="live" or copies or on or hover else 12))
         grad.setColorAt(.35,QColor(0,0,0,0))
         grad.setColorAt(.62,QColor(0,0,0,0))
         grad.setColorAt(1,QColor(4,16,25,172))
         p.fillRect(rect,grad)
         p.setPen(Qt.white)
         p.setFont(font(12,True))
+        # Keep identification and selection independent, even on compact thumbnails.
+        badge_x=x+8
+        if item.kind=="live":
+            self.icons["live"].paint(p,QRect(badge_x,y+8,17,17))
+            badge_x+=20
+            if not copies or w>=158:
+                p.drawText(badge_x,y+21,"实况")
+                badge_x+=31
+        if copies:
+            self.icons["copy"].paint(p,QRect(badge_x,y+8,17,17))
+            p.drawText(badge_x+20,y+21,p.fontMetrics().elidedText(copies,Qt.ElideRight,w-(badge_x-x)-54))
         if on or hover or self.selected:
             p.setBrush(QColor(style.ACCENT) if on else QColor(10,20,25,65))
             p.setPen(QPen(QColor("white"),1.4))
-            p.drawEllipse(QRect(x+8,y+8,19,19))
+            p.drawEllipse(QRect(x+w-28,y+8,19,19))
             if on:
-                self.icons["check"].paint(p,QRect(x+9,y+9,17,17))
-        elif item.kind=="live":
-            self.icons["live"].paint(p,QRect(x+8,y+8,17,17))
-            p.drawText(x+29,y+21,"实况")
-        elif item.duplicates:
-            self.icons["copy"].paint(p,QRect(x+8,y+8,17,17))
-            p.drawText(x+29,y+21,str(item.duplicates+1))
+                self.icons["check"].paint(p,QRect(x+w-27,y+9,17,17))
         if item.favorite or hover:
-            (self.icons["heart"] if item.favorite else self.outline).paint(p,QRect(x+w-29,y+8,19,19))
+            (self.icons["heart"] if item.favorite else self.outline).paint(p,QRect(x+w-28,y+h-28,19,19))
         p.setFont(font(12))
         stamp=item.stamp[11:16] if item.stamp else Path(f.path).name
         if self.date_mode<10 and item.stamp:
@@ -284,14 +292,14 @@ class Timeline(QAbstractScrollArea):
             self.icons["play"].paint(p,QRect(x+7,y+h-24,15,15))
             p.drawText(x+26,y+h-11,media.elapsed(f.duration))
         elif warning:
-            p.drawText(x+9,y+h-11,warning)
+            p.drawText(x+9,y+h-11,p.fontMetrics().elidedText(warning,Qt.ElideRight,w-43))
         else:
-            p.drawText(x+9,y+h-11,p.fontMetrics().elidedText(stamp,Qt.ElideMiddle,w-18))
+            p.drawText(x+9,y+h-11,p.fontMetrics().elidedText(stamp,Qt.ElideMiddle,w-43))
         if hover:
             p.setFont(font(11))
-            if w>=158 and not warning:
-                name=p.fontMetrics().elidedText(Path(f.path).name,Qt.ElideMiddle,w-85)
-                p.drawText(x+w-9-p.fontMetrics().horizontalAdvance(name),y+h-11,name)
+            if w>=178 and not warning:
+                name=p.fontMetrics().elidedText(Path(f.path).name,Qt.ElideMiddle,w-110)
+                p.drawText(x+w-36-p.fontMetrics().horizontalAdvance(name),y+h-11,name)
         p.restore()
         if on:
             p.setPen(QPen(QColor(style.ACCENT),2))
@@ -311,7 +319,7 @@ class Timeline(QAbstractScrollArea):
         dy=y-self.offsets[r]
         if not 0<=col<n or dy>=self.h or x>=self.w:
             return -1,"",0
-        return idx+col,("favorite" if dy<34 and x>self.w-34 else "toggle" if dy<34 and x<34 else "tile"),1
+        return idx+col,("favorite" if dy>self.h-34 and x>self.w-34 else "toggle" if dy<34 and x>self.w-34 else "tile"),1
 
     def mouseMoveEvent(self,e):
         idx,part,_=self.hit(e.position().toPoint())
@@ -322,7 +330,9 @@ class Timeline(QAbstractScrollArea):
             self.viewport().update()
             if hover>=0:
                 it=self.data[hover]
-                self.viewport().setToolTip(f"{it.main.path}\n{it.stamp or '日期待确认'}  ·  双击打开，右键查看更多操作")
+                copies=it.copy_badge
+                note=f"\n静图 / 动态片段  ·  {copies} 份" if copies and it.kind=="live" else ""
+                self.viewport().setToolTip(f"{it.main.path}{note}\n{it.stamp or '日期待确认'}  ·  双击打开，右键查看更多操作")
             else:
                 self.viewport().setToolTip("")
 
@@ -378,8 +388,23 @@ class Timeline(QAbstractScrollArea):
         elif e.key() in (Qt.Key_Return,Qt.Key_Space) and self.data:
             self.opened.emit(max(0,self.anchor))
         elif e.key() in (Qt.Key_Left,Qt.Key_Right,Qt.Key_Up,Qt.Key_Down) and self.data:
-            step={Qt.Key_Left:-1,Qt.Key_Right:1,Qt.Key_Up:-self.cols,Qt.Key_Down:self.cols}[e.key()]
-            self.anchor=max(0,min(len(self.data)-1,self.anchor+step))
+            if self.anchor<0:
+                self.anchor=0
+            elif e.key() in (Qt.Key_Left,Qt.Key_Right):
+                step=1 if e.key()==Qt.Key_Right else -1
+                self.anchor=max(0,min(len(self.data)-1,self.anchor+step))
+            else:
+                step=1 if e.key()==Qt.Key_Down else -1
+                r=next(i for i,(start,n,_,head) in enumerate(self.rows)
+                       if not head and start<=self.anchor<start+n)
+                column=self.anchor-self.rows[r][0]
+                r+=step
+                while 0<=r<len(self.rows):
+                    start,n,_,head=self.rows[r]
+                    if not head:
+                        self.anchor=start+min(column,n-1)
+                        break
+                    r+=step
             self.select({self.data[self.anchor].id})
             self.scroll_to_index(self.anchor)
         else:

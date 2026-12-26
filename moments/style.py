@@ -191,6 +191,7 @@ PATHS = {
     "album":"M3 6h18v15H3zM6 3h12M3 18l5-6 4 4 3-3 6 6",
     "plus":"M12 4v16M4 12h16", "close":"M5 5l14 14M19 5 5 19",
     "refresh":"M4 8a9 9 0 0 1 16-1l1 2M21 4v5h-5M20 16a9 9 0 0 1-16 1l-1-2M3 20v-5h5",
+    "more":"M4 11a1 1 0 1 0 .01 0M12 11a1 1 0 1 0 .01 0M20 11a1 1 0 1 0 .01 0",
     "options":"M4 7h10m4 0h2M4 17h3m4 0h9M14 5h4v4h-4zM7 15h4v4H7z",
     "check":"M4 12l5 5L20 6", "left":"M15 5l-7 7 7 7", "right":"M9 5l7 7-7 7",
     "play":"M6 4l14 8-14 8Z","pause":"M8 5v14M16 5v14",
@@ -419,7 +420,16 @@ def theme(app: QApplication, name="sky"):
     QPushButton#flat,QPushButton#nav{{background:transparent;border:1px solid transparent}}
     QPushButton#flat{{padding:5px 7px;color:{t['flat_fg']};font-size:14px}}
     QPushButton#flat:hover,QPushButton#nav:hover{{background:{t['nav_hover']}}}
-    QPushButton#nav{{text-align:left;padding:8px 9px;border-radius:8px}}
+    QPushButton#nav{{text-align:left;padding:6px 9px;border-radius:8px}}
+    QPushButton#filterToggle{{background:{t['toolbar']};color:{t['accent_text']};border-color:{t['toolbar']};padding:7px 13px}}
+    QPushButton#filterToggle:hover,QPushButton#filterToggle:checked{{background:{t['accent_soft']};border-color:{t['border_strong']}}}
+    QPushButton#chip{{background:{t['toolbar']};color:{t['accent_text']};border:none;border-radius:6px;padding:3px 8px;font-size:13px}}
+    QPushButton#chip:hover{{background:{t['accent_soft']}}}
+    QPushButton#segment{{border:none;border-radius:0;background:transparent;color:{t['muted']};padding:3px 10px;border-bottom:2px solid transparent}}
+    QPushButton#segment:hover{{background:{t['hover']}}}
+    QPushButton#segment:checked{{color:{t['accent_text']};font-weight:bold;border-bottom:2px solid {t['accent']}}}
+    QPushButton#segment:focus,QPushButton#chip:focus{{background:{t['accent_soft']}}}
+    QPushButton#primary::menu-indicator,QPushButton#flat::menu-indicator{{width:0px}}
     QPushButton#nav:checked{{background:{t['accent_soft']};color:{t['nav_active_fg']};font-weight:bold}}
     QPushButton#flat:checked{{background:{t['flat_active_bg']};color:{t['flat_active_fg']}}}
     QComboBox{{padding-right:22px;color:{t['text']};font-size:15px}}
