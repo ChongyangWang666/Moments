@@ -185,3 +185,52 @@ def seed_archive_receipts(catalog, fx):
             "INSERT OR REPLACE INTO receipts(file, modified, dest, sha, stamp) VALUES(?,?,?,?,?)",
             (row["id"], row["modified"], str(fx["p5"]["x"]), fx["p5"]["sha"], "20240720-160000"),
         )
+
+
+def regression_fixture_041(root):
+    """Build 0.4.1 regression fixture on top of archive_fixture with distinct A/B differences."""
+    import shutil
+
+    root = Path(root)
+    src_a = root / "来源A"
+    src_b = root / "来源B"
+    dst_x = root / "目标X"
+    dst_y = root / "目标Y"
+    for p in (src_a, src_b, dst_x, dst_y):
+        p.mkdir(parents=True, exist_ok=True)
+
+    a_only = src_a / "A_only.JPG"
+    still(a_only, "2024:04:01 09:00:00", index=10)
+    b_only = src_b / "B_only.JPG"
+    still(b_only, "2024:04:02 10:00:00", index=11)
+
+    same_a = src_a / "alpha_name.JPG"
+    same_b = src_b / "beta_name.JPG"
+    still(same_a, "2024:04:03 11:00:00", index=12)
+    shutil.copy2(same_a, same_b)
+
+    live_cid = "D1E2F3A4-B5C6-4789-8ABC-041041041041"
+    live_a_jpg = src_a / "live_041.JPG"
+    live_a_mov = src_a / "live_041.MOV"
+    live_b_jpg = src_b / "live_041.JPG"
+    still(live_a_jpg, "2024:04:04 12:00:00", cid=live_cid, index=13)
+    clip(live_a_mov, live_cid, codec="libx264", index=13, seconds=1, stamp="2024-04-04T12:00:00+0800")
+    shutil.copy2(live_a_jpg, live_b_jpg)
+
+    originals = [a_only, b_only, same_a, same_b, live_a_jpg, live_a_mov, live_b_jpg]
+    return dict(
+        root=root,
+        src_a=src_a,
+        src_b=src_b,
+        dst_x=dst_x,
+        dst_y=dst_y,
+        a_only=a_only,
+        b_only=b_only,
+        same_a=same_a,
+        same_b=same_b,
+        live_cid=live_cid,
+        live_a_jpg=live_a_jpg,
+        live_a_mov=live_a_mov,
+        live_b_jpg=live_b_jpg,
+        digests={p: media.digest(p) for p in originals},
+    )
