@@ -685,6 +685,38 @@ def _dedupe_extras(item: Item, ord_ids: set[int] | None = None, target_root: str
     return list(seen.values())
 
 
+def claim_verify_seq(catalog: Catalog, target_id: int, scope: str) -> int:
+    """Atomically bump and return the monotonic verification token for (target_id, scope)."""
+    key = f"verify_seq:{target_id}:{scope}"
+    with catalog.db() as db:
+        row = db.execute("SELECT value FROM archive_meta WHERE key=?", (key,)).fetchone()
+        seq = (int(row[0]) if row and str(row[0]).isdigit() else 0) + 1
+        db.execute(
+            "INSERT INTO archive_meta(key, value) VALUES(?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, str(seq)),
+        )
+        return seq
+
+
+def _verify_commit_valid(
+    db, target_id: int, initial_uid: str, scope: str, my_seq: int, commit_guard=None
+) -> bool:
+    if commit_guard is not None and not commit_guard():
+        return False
+    trow = db.execute(
+        "SELECT uid, COALESCE(active, 1) AS active FROM archive_targets WHERE id=?",
+        (target_id,),
+    ).fetchone()
+    if not trow or not trow["active"] or (initial_uid and trow["uid"] != initial_uid):
+        return False
+    key = f"verify_seq:{target_id}:{scope}"
+    mrow = db.execute("SELECT value FROM archive_meta WHERE key=?", (key,)).fetchone()
+    if mrow is not None and str(mrow[0]).isdigit() and int(mrow[0]) != my_seq:
+        return False
+    return True
+
+
 def verify_target(
     catalog: Catalog,
     target_path_or_id,
@@ -695,6 +727,9 @@ def verify_target(
     volume_fn=None,
     stat_fn=None,
     hash_fn=None,
+    commit_guard=None,
+    verify_seq: int | None = None,
+    expected_uid: str = "",
 ) -> dict:
     """Re-verify every item in scope against target using fresh SHA-256 reads."""
     ctl = control or Control()
@@ -714,6 +749,18 @@ def verify_target(
         target = ensure_target(catalog, target_root, volume_fn=vfn)
 
     target_id = target["id"]
+    initial_uid = expected_uid or target["uid"]
+    my_seq = verify_seq if verify_seq is not None else claim_verify_seq(catalog, target_id, scope)
+
+    def _stale_result() -> dict:
+        return dict(
+            target=get_target(catalog, target_id),
+            online=True, confirmed=bool(target.get("confirmed", True)),
+            unsafe=False, interrupted=False, is_snapshot=True, stale=True,
+            checked_at=target.get("last_checked", ""), reason="核对请求已过期",
+            counts=_counts_from_rows([]), rows=[], orphans=[], scan_errors=[],
+        )
+
     safety = check_target_safety(catalog, target_root)
     scoped = scope_items(catalog, items, source_id=source_id)
     ord_ids = ordinary_source_ids(catalog)
@@ -721,6 +768,8 @@ def verify_target(
 
     if not safety["online"] and safety["safe"]:
         with catalog.db() as db:
+            if not _verify_commit_valid(db, target_id, initial_uid, scope, my_seq, commit_guard):
+                return _stale_result()
             db.execute(
                 "UPDATE archive_targets SET last_status='offline', last_note='目标未连接' WHERE id=?",
                 (target_id,),
@@ -731,6 +780,8 @@ def verify_target(
 
     if not safety["safe"]:
         with catalog.db() as db:
+            if not _verify_commit_valid(db, target_id, initial_uid, scope, my_seq, commit_guard):
+                return _stale_result()
             db.execute(
                 "UPDATE archive_targets SET last_status='error', last_note=? WHERE id=?",
                 (safety["reason"], target_id),
@@ -770,6 +821,8 @@ def verify_target(
         vinfo = vfn(target_root)
     except OSError as exc:
         with catalog.db() as db:
+            if not _verify_commit_valid(db, target_id, initial_uid, scope, my_seq, commit_guard):
+                return _stale_result()
             db.execute(
                 "UPDATE archive_targets SET last_status='offline', last_note=? WHERE id=?",
                 (f"无法读取目标卷信息：{exc}", target_id),
@@ -779,8 +832,12 @@ def verify_target(
         return snap
 
     target = get_target(catalog, target_id)
+    if not target or not target.get("active", 1) or target["uid"] != initial_uid:
+        return _stale_result()
     if _identity_mismatch(target, vinfo) or not target["confirmed"]:
         with catalog.db() as db:
+            if not _verify_commit_valid(db, target_id, initial_uid, scope, my_seq, commit_guard):
+                return _stale_result()
             db.execute(
                 "UPDATE archive_targets SET confirmed=0, last_status='identity_changed', "
                 "last_note='同盘符换卷或目录已被替换，请重新确认并复查' WHERE id=?",
@@ -819,10 +876,11 @@ def verify_target(
     # Backfill initial volume identity if previously empty.
     if not target["volume"] and not target["volume_serial"] and not target["dir_ident"]:
         with catalog.db() as db:
-            db.execute(
-                "UPDATE archive_targets SET volume=?, volume_serial=?, dir_ident=? WHERE id=?",
-                (vinfo.get("dev", ""), vinfo.get("serial", ""), vinfo.get("dir_ident", ""), target_id),
-            )
+            if _verify_commit_valid(db, target_id, initial_uid, scope, my_seq, commit_guard):
+                db.execute(
+                    "UPDATE archive_targets SET volume=?, volume_serial=?, dir_ident=? WHERE id=?",
+                    (vinfo.get("dev", ""), vinfo.get("serial", ""), vinfo.get("dir_ident", ""), target_id),
+                )
 
     target_by_ks, target_by_path, scan_errors = _target_file_index(Path(target_root), ctl, sfn)
     prior_map = _load_prior_map(catalog, target_id, scope)
@@ -1078,6 +1136,8 @@ def verify_target(
                 ))
 
     with catalog.db() as db:
+        if not _verify_commit_valid(db, target_id, initial_uid, scope, my_seq, commit_guard):
+            return _stale_result()
         db.execute(
             "UPDATE archive_targets SET last_checked=?, last_status=?, last_note=? WHERE id=?",
             (

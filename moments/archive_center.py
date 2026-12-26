@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import threading
 
 from PySide6.QtCore import Qt, QAbstractTableModel, QModelIndex, QSize, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QPixmap
@@ -307,6 +308,10 @@ class ArchiveCenter(QWidget):
         self.status_filter = ""
         self.since_last_active = False
         self.check_job: Task | None = None
+        self.rescan_job: Task | None = None
+        self._retiring_jobs: set[Task] = set()
+        self._active_valid_evt: threading.Event | None = None
+        self._closing = False
         self.check_gen = 0
         self.active_job_gen = 0
         self.copying = False
@@ -661,12 +666,30 @@ class ArchiveCenter(QWidget):
         self._reload_targets(select_path=row["root"])
         self.start_recheck()
 
+    def _reset_check_ui(self):
+        self.progress.hide()
+        self.pause_btn.setText("暂停")
+        self.pause_btn.hide()
+        self.stop_btn.hide()
+        self.recheck_btn.setEnabled(bool(self.current_target_id) and not self.copying and self.check_job is None)
+
+    def _cancel_current_check(self):
+        self.check_gen += 1
+        if self._active_valid_evt is not None:
+            self._active_valid_evt.clear()
+            self._active_valid_evt = None
+        if self.check_job is not None:
+            old = self.check_job
+            self.check_job = None
+            self._retiring_jobs.add(old)
+            old.control.paused.clear()
+            old.control.cancel.set()
+        self._reset_check_ui()
+
     def _on_source_changed(self):
         if self.copying:
             return
-        self.check_gen += 1
-        if self.check_job:
-            self.check_job.control.cancel.set()
+        self._cancel_current_check()
         self.snapshot = {}
         self.status_model.set_rows([], {}, clear_checked=True)
         self._set_count_labels(calculating=False, counts=None)
@@ -681,10 +704,8 @@ class ArchiveCenter(QWidget):
         self._load_current_snapshot()
 
     def _switch_target(self, target_id: int):
-        # Increment generation token so late jobs from the previous target cannot overwrite counts.
-        self.check_gen += 1
-        if self.check_job:
-            self.check_job.control.cancel.set()
+        # Increment generation token and detach any running job so UI recovers immediately.
+        self._cancel_current_check()
         self.current_target_id = target_id
         trow = astat.get_target(self.catalog, target_id) if target_id else None
         self.current_target_root = trow["root"] if trow else ""
@@ -700,6 +721,7 @@ class ArchiveCenter(QWidget):
     def confirm_identity(self):
         if not self.current_target_id or self.copying:
             return
+        self._cancel_current_check()
         try:
             new_row = astat.confirm_target(self.catalog, self.current_target_id)
         except Exception as exc:
@@ -726,13 +748,21 @@ class ArchiveCenter(QWidget):
         self._apply_status_filters(clear_checked=True)
 
     def start_recheck(self):
-        if not self.current_target_id or self.copying:
+        if not self.current_target_id or self.copying or self._closing:
             return
-        if self.check_job:
-            self.check_job.control.cancel.set()
-            return
+        if self.check_job is not None:
+            self._cancel_current_check()
         tid = self.current_target_id
+        trow = astat.get_target(self.catalog, tid)
+        if not trow:
+            return
+        tuid = trow["uid"]
         sid = int(self.source_box.currentData() or 0)
+        scope = astat.scope_key(sid)
+        vseq = astat.claim_verify_seq(self.catalog, tid, scope)
+        valid_evt = threading.Event()
+        valid_evt.set()
+        self._active_valid_evt = valid_evt
         self.check_gen += 1
         gen = self.check_gen
         self.active_job_gen = gen
@@ -746,14 +776,29 @@ class ArchiveCenter(QWidget):
         self.target_state_lbl.setText("正在后台核对当前 SHA-256…")
         self.bottom_summary.setText("计算中…")
         self.preview_btn.setEnabled(False)
-        job = Task(self, lambda ctl: astat.verify_target(self.catalog, tid, ctl, source_id=sid))
+        job = Task(
+            self,
+            lambda ctl, t=tid, s=sid, u=tuid, seq=vseq, ev=valid_evt: astat.verify_target(
+                self.catalog, t, ctl, source_id=s,
+                commit_guard=ev.is_set, verify_seq=seq, expected_uid=u,
+            ),
+        )
         self.check_job = job
-        job.progress.connect(lambda msg, done, total, g=gen: self._on_check_progress(g, msg, done, total))
-        job.finished.connect(lambda g=gen, j=job: self._on_check_finished(g, j))
+        job.progress.connect(
+            lambda msg, done, total, g=gen, t=tid, u=tuid, s=sid: self._on_check_progress(g, t, u, s, msg, done, total)
+        )
+        job.finished.connect(
+            lambda g=gen, j=job, t=tid, u=tuid, s=sid: self._on_check_finished(g, j, t, u, s)
+        )
         job.start()
 
-    def _on_check_progress(self, gen: int, msg: str, done, total):
-        if gen != self.check_gen:
+    def _on_check_progress(self, gen: int, target_id: int, target_uid: str, source_id: int, msg: str, done, total):
+        if (
+            self._closing
+            or gen != self.check_gen
+            or target_id != self.current_target_id
+            or source_id != int(self.source_box.currentData() or 0)
+        ):
             return
         self.target_state_lbl.setText(msg)
         progress(self.progress, done, total)
@@ -770,30 +815,49 @@ class ArchiveCenter(QWidget):
 
     def stop_check(self):
         if self.check_job:
+            self.check_job.control.paused.clear()
             self.check_job.control.cancel.set()
             self.target_state_lbl.setText("正在停止核对…")
 
-    def _on_check_finished(self, gen: int, job: Task):
+    def _on_check_finished(
+        self, gen: int, job: Task,
+        target_id: int | None = None, target_uid: str = "", source_id: int | None = None,
+    ):
+        self._retiring_jobs.discard(job)
         if self.check_job is job:
             self.check_job = None
         err = job.error
         stopped = job.stopped
         res = job.result
         job.deleteLater()
-        # Drop late completion from a previously selected target without disturbing the active target UI.
-        if gen != self.check_gen:
+        cur_sid = int(self.source_box.currentData() or 0)
+        # Drop late completion from a previously selected target/source without disturbing the active UI.
+        if (
+            self._closing
+            or gen != self.check_gen
+            or (target_id is not None and target_id != self.current_target_id)
+            or (source_id is not None and source_id != cur_sid)
+        ):
             return
-        self.progress.hide()
-        self.pause_btn.hide()
-        self.stop_btn.hide()
-        self.recheck_btn.setEnabled(bool(self.current_target_id) and not self.copying)
+        self._active_valid_evt = None
+        eff_tid = self.current_target_id if target_id is None else target_id
+        cur_t = astat.get_target(self.catalog, eff_tid) if eff_tid else None
+        if cur_t and target_uid and cur_t["uid"] != target_uid:
+            self._reset_check_ui()
+            self._update_bottom_bar()
+            return
+        self._reset_check_ui()
         if err:
             warn(self, err)
+            self._load_current_snapshot()
             self.target_state_lbl.setText(f"核对失败：{err}")
             return
+        if isinstance(res, dict) and res.get("stale"):
+            self._update_bottom_bar()
+            return
         if stopped:
-            self.target_state_lbl.setText("核对已停止，未核对项保持待复核")
             self._load_current_snapshot()
+            self.target_state_lbl.setText("核对已停止，未核对项保持待复核")
             return
         self.snapshot = res
         self.exec_map = astat.latest_execution_map(self.catalog, self.current_target_id)
@@ -1277,17 +1341,20 @@ class ArchiveCenter(QWidget):
 
     def _rescan_selected_batch(self):
         b = self._current_batch()
-        if not b or not b.get("source_id") or self.check_job:
+        if not b or not b.get("source_id") or self.rescan_job or self.copying:
             return
         sid = b["source_id"]
         bid = b["batch_id"]
         job = Task(self, lambda ctl: self.catalog.scan(ctl, {sid}))
-        self.check_job = job
+        self.rescan_job = job
 
         def done():
-            self.check_job = None
+            if self.rescan_job is job:
+                self.rescan_job = None
             err = job.error
             job.deleteLater()
+            if self._closing:
+                return
             if err:
                 warn(self, err)
             else:
@@ -1304,6 +1371,16 @@ class ArchiveCenter(QWidget):
         reveal(p)
 
     def shutdown(self):
-        if self.check_job:
-            self.check_job.control.cancel.set()
-            self.check_job.wait(2000)
+        self._closing = True
+        self._cancel_current_check()
+        jobs = list(self._retiring_jobs)
+        if self.rescan_job is not None:
+            jobs.append(self.rescan_job)
+            self.rescan_job = None
+        for job in jobs:
+            job.control.paused.clear()
+            job.control.cancel.set()
+        for job in jobs:
+            if job.isRunning():
+                job.wait(2000)
+        self._retiring_jobs.clear()
