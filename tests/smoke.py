@@ -153,7 +153,9 @@ def run(app):
             assert win.source_filter.currentIndex()==0 and win.state_filter.currentIndex()==0
             assert win.sort.currentIndex()==1 and win.group.checkedId()==1
             assert len(win.grid.data)==1 and win.grid.data[0].issue_category=="date"
-            assert "1" in win.nav["issue"][0].text() and "1" in win.nav["dup"][0].text()
+            assert win.nav["issue"][0].count_text()=="1" and "1" in win.nav["issue"][0].accessibleName()
+            assert win.nav["dup"][0].count_text()=="1" and "1" in win.nav["dup"][0].accessibleName()
+            assert win.nav["missing"][0].count_text()==""
             shot(win,"issue-view")
             win.issue_filter.setCurrentIndex(2)
             win.filter()

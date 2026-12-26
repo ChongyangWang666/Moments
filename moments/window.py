@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QMainWindow,QWidget,QScrollArea,QStackedWidget,QA
 
 from . import VERSION,archive,geocoder,smb,style
 from .archive_center import ArchiveCenter
-from .style import layout,panel,button,label,line,BrandMark,icon,WelcomeArt,FilterBox
+from .style import layout,panel,button,label,line,nav_separator,NavRow,BrandMark,icon,WelcomeArt,FilterBox
 from .timeline import Timeline
 from .dialogs import (Task,SourceDialog,TimeDialog,ArchiveDialog,progress,confirm,warn,reveal,run_check)
 from .icloud_dialog import ICloudDialog
@@ -49,14 +49,15 @@ class Window(QMainWindow):
         self.root=QWidget()
         self.setCentralWidget(self.root)
         root=layout(self.root,space=0)
-        side,left=panel("side",True,4,(13,14,13,10))
+        side,left=panel("side",True,0,(13,14,13,10))
         side.setFixedWidth(198)
         root.addWidget(side)
-        brand=layout(margins=(8,0,0,6))
+        brand=layout(margins=(8,0,0,12))
         brand.addWidget(BrandMark())
         brand.addWidget(label("我的图库","brand"),1)
         left.addLayout(brand)
         scroll=QScrollArea()
+        scroll.setFrameShape(QScrollArea.NoFrame)
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         menu=QWidget()
@@ -64,11 +65,13 @@ class Window(QMainWindow):
         scroll.setWidget(menu)
         left.addWidget(scroll,1)
         self.sidebar=layout(menu,True,2)
+        self.sidebar.addLayout(self.section_label("图库"))
         self.nav_btn("all","全部项目","all",self.sidebar)
         self.nav_btn("recent","最近导入","clock",self.sidebar)
         self.nav_btn("favorite","个人收藏","heart",self.sidebar)
         self.collections={}
-        self.collection_btn=button("  相册与标签",self.toggle_collections,"album","nav","展开或收起相册与标签")
+        self.collection_btn=NavRow("相册与标签","album",self.toggle_collections,"展开或收起相册与标签")
+        self.collection_btn.set_chevron(False)
         self.sidebar.addWidget(self.collection_btn)
         self.collection_panel,section=panel("",True,1,(14,0,0,3))
         self.sidebar.addWidget(self.collection_panel)
@@ -80,24 +83,19 @@ class Window(QMainWindow):
             self.collections[k]=layout(vertical=True,space=1)
             section.addLayout(self.collections[k])
         self.collection_panel.hide()
-        self.sidebar.addSpacing(7)
-        self.sidebar.addWidget(line())
-        self.sidebar.addSpacing(5)
-        self.sidebar.addLayout(self.section_label("媒体类型"))
-        for key,name,glyph in [("photo","照片","photo"),("live","实况照片","live"),("video","视频","video")]:
-            self.nav_btn(key,name,glyph,self.sidebar)
-        self.sidebar.addSpacing(7)
-        self.sidebar.addWidget(line())
-        self.sidebar.addSpacing(5)
-        self.sidebar.addLayout(self.section_label("检查与维护"))
+        self.sidebar.addWidget(nav_separator())
+        self.sidebar.addLayout(self.section_label("整理"))
         for key,name,glyph in [("issue","待整理","issue"),("dup","重复副本","copy"),("missing","缺失文件","missing")]:
             self.nav_btn(key,name,glyph,self.sidebar)
+        self.sidebar.addWidget(nav_separator())
+        self.sidebar.addLayout(self.section_label("存储"))
         self.nav_btn("archive_center","归档中心","archive",self.sidebar)
-        self.source_btn=button("管理来源",self.manage,"source","nav")
+        self.source_btn=NavRow("管理来源","source",self.manage,"管理来源")
         self.sidebar.addWidget(self.source_btn)
         self.sidebar.addStretch()
         left.addWidget(line())
-        self.settings_btn=button("  设置",self.open_settings,"settings","nav","外观配色、播放与偏好设置 · Ctrl+,")
+        left.addSpacing(8)
+        self.settings_btn=NavRow("设置","settings",self.open_settings,"外观配色、播放与偏好设置 · Ctrl+,")
         left.addWidget(self.settings_btn)
         right=layout(vertical=True,space=0)
         root.addLayout(right,1)
@@ -288,7 +286,7 @@ class Window(QMainWindow):
         self.update_collection_title()
 
     def update_collection_title(self):
-        self.collection_btn.setText("  相册与标签    "+("›" if self.collection_panel.isHidden() else "−"))
+        self.collection_btn.set_chevron(not self.collection_panel.isHidden())
 
     def restrict_selection(self):
         self.grid.select(self.grid.selected.intersection(it.id for it in self.grid.data))
@@ -326,14 +324,15 @@ class Window(QMainWindow):
         self.filter_btn.setText(" 筛选"+(f"  {active}" if active else ""))
 
     def section_label(self,text):
-        row=layout(margins=(10,2,3,0))
-        row.addWidget(label(text,"tiny"),1)
+        row=layout(margins=(12,0,3,0))
+        lbl=label(text,"navSection")
+        lbl.setFixedHeight(23)
+        lbl.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        row.addWidget(lbl,1)
         return row
 
     def nav_btn(self,key,name,glyph,box):
-        short=name if len(name)<9 else name[:8]+"…"
-        b=button("  "+short,lambda:self.navigate(key),glyph,"nav",name)
-        b.setCheckable(True)
+        b=NavRow(name,glyph,lambda:self.navigate(key),name,checkable=True)
         self.nav[key]=(b,name,glyph)
         box.addWidget(b)
         return b
@@ -345,13 +344,12 @@ class Window(QMainWindow):
             "missing":sum(1 for it in self.items if it.missing),
         }
         for key,n in counts.items():
-            b,name,_=self.nav[key]
-            b.setText(f"  {name}   {n:,}" if n else f"  {name}")
-            b.setToolTip(f"{name}（{n:,} 项）" if n else name)
+            b,_,_=self.nav[key]
+            b.set_count(n)
 
     def update_sources(self):
         self.sources=self.catalog.sources()
-        self.source_btn.setText(f"  管理来源   {len(self.sources)}")
+        self.source_btn.set_count(len(self.sources))
         prev=self.source_filter.currentData()
         self.source_filter.clear()
         self.source_filter.addItem("全部来源",0)
@@ -384,10 +382,9 @@ class Window(QMainWindow):
         self.mark_tab()
 
     def mark_tab(self):
-        active_fg=style.palette()["nav_active_fg"]
         for k,(b,name,glyph) in self.nav.items():
             b.setChecked(k==self.tab)
-            b.setIcon(icon(glyph,active_fg if k==self.tab else style.MUTED))
+            b.refresh_style()
         self.heading.setText(self.nav[self.tab][1])
         self.heading.setToolTip(self.heading.text())
 
@@ -461,6 +458,8 @@ class Window(QMainWindow):
             style.theme(QApplication.instance(),new_settings["theme"])
             self.mark_tab()
             style.refresh_icons(self)
+            for row in self.findChildren(NavRow):
+                row.refresh_style()
             self.search_action.setIcon(icon("search",style.MUTED))
             self.grid.refresh_theme()
             self.archive_center.refresh_theme()

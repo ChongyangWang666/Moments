@@ -399,6 +399,7 @@ def theme(app: QApplication, name="sky"):
     QLabel#heading{{font-size:16px;font-weight:bold;color:{t['ink']}}}
     QLabel#muted{{color:{t['muted']};font-size:14px}}
     QLabel#tiny{{color:{t['muted']};font-size:13px}}
+    QLabel#navSection{{color:{t['muted']};font-size:13px;font-weight:bold}}
     QLabel#accent{{color:{t['accent_text']};font-weight:bold}}
     QLabel#note{{color:{t['note_fg']};background:{t['note_bg']};border-radius:8px;padding:9px;font-size:13px}}
     QFrame#rule{{background:{t['border']}}}
@@ -420,7 +421,8 @@ def theme(app: QApplication, name="sky"):
     QPushButton#flat,QPushButton#nav{{background:transparent;border:1px solid transparent}}
     QPushButton#flat{{padding:5px 7px;color:{t['flat_fg']};font-size:14px}}
     QPushButton#flat:hover,QPushButton#nav:hover{{background:{t['nav_hover']}}}
-    QPushButton#nav{{text-align:left;padding:6px 9px;border-radius:8px}}
+    QPushButton#nav{{text-align:left;padding:0px;border-radius:8px;min-height:36px;max-height:36px}}
+    QPushButton#nav:focus{{border:1px solid {t['focus_border']}}}
     QPushButton#filterToggle{{background:{t['toolbar']};color:{t['accent_text']};border-color:{t['toolbar']};padding:7px 13px}}
     QPushButton#filterToggle:hover,QPushButton#filterToggle:checked{{background:{t['accent_soft']};border-color:{t['border_strong']}}}
     QPushButton#chip{{background:{t['toolbar']};color:{t['accent_text']};border:none;border-radius:6px;padding:3px 8px;font-size:13px}}
@@ -462,6 +464,112 @@ def theme(app: QApplication, name="sky"):
     QSlider::handle:horizontal{{background:{t['accent']};width:14px;margin:-5px 0;border-radius:7px}}
     QSlider::sub-page:horizontal{{background:{t['accent']};border-radius:2px}}
     """)
+
+
+def nav_separator():
+    wrap=QWidget()
+    wrap.setFixedHeight(17)
+    lay=QVBoxLayout(wrap)
+    lay.setContentsMargins(8,9,8,7)
+    lay.setSpacing(0)
+    lay.addWidget(line())
+    return wrap
+
+
+class NavRow(QPushButton):
+    """Fixed-height sidebar row with aligned 17px icon, 15px label, and independent count/chevron column."""
+
+    def __init__(self, text="", glyph="", fn=None, tip="", checkable=False):
+        super().__init__("")
+        self._raw_name = text
+        self._glyph = glyph
+        self._count = 0
+        self._chevron = None
+        self.setObjectName("nav")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAutoDefault(False)
+        self.setCheckable(checkable)
+        self.setFixedHeight(36)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        if fn:
+            self.clicked.connect(lambda _=False: fn())
+        row = QHBoxLayout(self)
+        row.setContentsMargins(11, 0, 12, 0)
+        row.setSpacing(10)
+        self._icon_lbl = QLabel()
+        self._icon_lbl.setFixedSize(17, 17)
+        self._icon_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
+        row.addWidget(self._icon_lbl)
+        self._title_lbl = QLabel(text)
+        self._title_lbl.setTextFormat(Qt.PlainText)
+        self._title_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._title_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        row.addWidget(self._title_lbl, 1)
+        self._badge_lbl = QLabel("")
+        self._badge_lbl.setTextFormat(Qt.PlainText)
+        self._badge_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self._badge_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._badge_lbl.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
+        row.addWidget(self._badge_lbl)
+        self._chevron_lbl = QLabel()
+        self._chevron_lbl.setFixedSize(13, 13)
+        self._chevron_lbl.setAlignment(Qt.AlignCenter)
+        self._chevron_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._chevron_lbl.hide()
+        row.addWidget(self._chevron_lbl)
+        self.toggled.connect(lambda _=False: self.refresh_style())
+        self.set_tooltip(tip or text)
+        self.refresh_style()
+
+    def set_tooltip(self, tip: str):
+        self.setToolTip(tip)
+        self.setAccessibleName(tip)
+
+    def count_text(self) -> str:
+        return self._badge_lbl.text()
+
+    def set_count(self, n: int):
+        self._count = int(n or 0)
+        txt = f"{self._count:,}" if self._count > 0 else ""
+        self._badge_lbl.setText(txt)
+        full = f"{self._raw_name}（{self._count:,} 项）" if self._count > 0 else self._raw_name
+        acc = f"{self._raw_name} {self._count:,}" if self._count > 0 else self._raw_name
+        self.setToolTip(full)
+        self.setAccessibleName(acc)
+        self.refresh_style()
+
+    def set_chevron(self, expanded: bool | None):
+        self._chevron = expanded
+        if expanded is None:
+            self._chevron_lbl.hide()
+        else:
+            self._chevron_lbl.show()
+            self._badge_lbl.setText("")
+        self.refresh_style()
+
+    def set_glyph(self, glyph: str):
+        self._glyph = glyph
+        self.refresh_style()
+
+    def refresh_style(self):
+        t = palette()
+        checked = self.isChecked()
+        fg = t["nav_active_fg"] if checked else t["ink"]
+        icon_fg = t["nav_active_fg"] if checked else t["muted"]
+        badge_fg = t["nav_active_fg"] if checked else t["muted"]
+        if self._glyph:
+            self._icon_lbl.setPixmap(icon(self._glyph, icon_fg).pixmap(17, 17))
+        self._title_lbl.setFont(font(15, bold=checked))
+        self._title_lbl.setStyleSheet(f"color:{fg};background:transparent;")
+        self._title_lbl.setText(self._title_lbl.fontMetrics().elidedText(self._raw_name, Qt.ElideRight, max(40, self._title_lbl.width() or 110)))
+        self._badge_lbl.setFont(font(13, bold=checked))
+        self._badge_lbl.setStyleSheet(f"color:{badge_fg};background:transparent;")
+        if self._chevron is not None:
+            self._chevron_lbl.setPixmap(icon("down" if self._chevron else "right", t["muted"]).pixmap(13, 13))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.refresh_style()
 
 
 class WelcomeArt(QWidget):
