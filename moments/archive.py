@@ -345,6 +345,7 @@ def prepare(
         ),
     )
     ord_ids = archive_status.ordinary_source_ids(catalog)
+    scope_allowed = (set(source_ids) & ord_ids) if source_ids else ord_ids
     reserved = set()
     checked = set()
     for i, item in enumerate(items):
@@ -352,11 +353,15 @@ def prepare(
         control.progress(f"正在核对目标  ·  {i+1:,} / {len(items):,}", i, len(items))
         entry = Entry(item)
         plan.entries.append(entry)
-        # Prefer ordinary-source files so archive target never copies from itself.
+        # Strictly restrict reads to the item's scoped source (or plan's allowed ordinary sources).
+        item_allowed = ({item.scope} & ord_ids) if item.scope else scope_allowed
         files, entry.reason = _files(item, partial)
         if entry.reason:
             continue
-        files = [archive_status._ordinary_copy(f, item.files + item.extras, ord_ids, str(root)) for f in files]
+        files = [archive_status._ordinary_copy(f, item.files + item.extras, item_allowed, str(root)) for f in files]
+        if any(f.source not in item_allowed for f in files):
+            entry.reason = "所选来源中缺少可用原文件"
+            continue
         if all(within(f.path, root) for f in files):
             entry.reason = "已位于归档目录"
             continue
@@ -569,7 +574,13 @@ def prepare_for_mode(
             plan.empty_message = "该批次没有可重试的失败项" if mode == MODE_RETRY_FAILED else "该批次没有未完成的项目"
         return plan
 
-    scoped = selected_items if selected_items is not None else archive_status.scope_items(catalog, source_id=source_id)
+    if selected_items is not None:
+        if source_id:
+            scoped = [v for it in selected_items if (v := it.at_source(source_id, missing=False)) is not None]
+        else:
+            scoped = list(selected_items)
+    else:
+        scoped = archive_status.scope_items(catalog, source_id=source_id)
     is_full = bool(full_scope) if full_scope is not None else (selected_items is None and mode in (MODE_ALL, MODE_SINCE_LAST))
 
     if mode == MODE_SINCE_LAST:

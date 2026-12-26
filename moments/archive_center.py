@@ -389,7 +389,7 @@ class ArchiveCenter(QWidget):
         frow = layout(space=8)
         self.source_box = FilterBox()
         self.source_box.setMinimumWidth(148)
-        self.source_box.activated.connect(lambda *_: self._apply_status_filters(clear_checked=True))
+        self.source_box.activated.connect(self._on_source_changed)
         frow.addWidget(self.source_box)
 
         self.exec_filter = FilterBox()
@@ -660,6 +660,18 @@ class ArchiveCenter(QWidget):
         (self.catalog.folder / "last-target.txt").write_text(row["root"], encoding="utf8")
         self._reload_targets(select_path=row["root"])
         self.start_recheck()
+
+    def _on_source_changed(self):
+        if self.copying:
+            return
+        self.check_gen += 1
+        if self.check_job:
+            self.check_job.control.cancel.set()
+        self.snapshot = {}
+        self.status_model.set_rows([], {}, clear_checked=True)
+        self._set_count_labels(calculating=False, counts=None)
+        self._update_bottom_bar()
+        self._load_current_snapshot()
 
     def _on_target_combo(self):
         if self.copying:

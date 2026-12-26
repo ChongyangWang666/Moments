@@ -630,6 +630,7 @@ def verify_target(
     safety = check_target_safety(catalog, target_root)
     scoped = scope_items(catalog, items, source_id=source_id)
     ord_ids = ordinary_source_ids(catalog)
+    allowed_ids = ({source_id} & ord_ids) if source_id else ord_ids
 
     if not safety["online"] and safety["safe"]:
         with catalog.db() as db:
@@ -766,12 +767,12 @@ def verify_target(
         dest_hash_cache[norm] = res
         return res
 
-    # Collect ordinary-source (st_dev, st_ino) to reject hard links pointing to ANY ordinary source file.
-    # Never include files from archive targets or inside target_root itself.
+    # Collect allowed-source (st_dev, st_ino) to reject hard links pointing to any file in scope.
+    # Never include files from archive targets, target_root, or out-of-scope sources.
     source_inodes: set[tuple[int, int]] = set()
     for it in scoped:
-        for f in it.files + _dedupe_extras(it, ord_ids, target_root):
-            if not f.available or f.source not in ord_ids or within(f.path, target_root):
+        for f in it.files + _dedupe_extras(it, allowed_ids, target_root):
+            if not f.available or f.source not in allowed_ids or within(f.path, target_root):
                 continue
             try:
                 st = sfn(f.path)
@@ -790,11 +791,11 @@ def verify_target(
             ctl.check()
             ctl.progress(f"正在核对归档目标  ·  {idx+1:,} / {total:,}", idx, total)
             ik = item_key(it)
-            seq = item_import_seq(it, ord_ids)
-            extras = _dedupe_extras(it, ord_ids, target_root)
-            ord_parts = [_ordinary_copy(p, it.files, ord_ids, target_root) for p in it.parts]
+            seq = item_import_seq(it, allowed_ids)
+            extras = _dedupe_extras(it, allowed_ids, target_root)
+            ord_parts = [_ordinary_copy(p, it.files, allowed_ids, target_root) for p in it.parts]
             req_files = list(ord_parts) + extras
-            item_fids = {f.id for f in it.files + it.extras}
+            item_fids = {f.id for f in it.files + it.extras if f.source in allowed_ids} or {f.id for f in req_files}
 
             prior = prior_map.get(ik) or next((prior_by_fid[fid] for fid in item_fids if fid in prior_by_fid), None)
             prior_paths = []
@@ -1052,6 +1053,7 @@ def load_snapshot(catalog: Catalog, target_path_or_id, *, source_id: int = 0,
     scope = scope_key(source_id)
     scoped = scope_items(catalog, items, source_id=source_id)
     ord_ids = ordinary_source_ids(catalog)
+    allowed_ids = ({source_id} & ord_ids) if source_id else ord_ids
     with catalog.db() as db:
         snap_rows = {
             r["item_key"]: dict(r)
@@ -1066,7 +1068,7 @@ def load_snapshot(catalog: Catalog, target_path_or_id, *, source_id: int = 0,
                 (target["id"],),
             )
         ]
-    # Also allow fallback matching by file_id if an item's sha was computed after snapshot.
+    # Also allow fallback matching by file_id strictly within allowed_ids.
     snap_by_fid = {}
     for sr in snap_rows.values():
         if sr["main_file_id"]:
@@ -1081,7 +1083,8 @@ def load_snapshot(catalog: Catalog, target_path_or_id, *, source_id: int = 0,
     rows = []
     for it in scoped:
         ik = item_key(it)
-        sr = snap_rows.get(ik) or next((snap_by_fid[f.id] for f in it.files if f.id in snap_by_fid), None)
+        in_scope_files = [f for f in it.files if f.source in allowed_ids] or list(it.parts)
+        sr = snap_rows.get(ik) or next((snap_by_fid[f.id] for f in in_scope_files if f.id in snap_by_fid), None)
         if sr:
             try:
                 tpaths = json.loads(sr["target_paths_json"] or "[]")
@@ -1100,7 +1103,7 @@ def load_snapshot(catalog: Catalog, target_path_or_id, *, source_id: int = 0,
                 target_paths=tpaths,
                 checked_at=sr["checked_at"],
                 is_snapshot=True,
-                import_seq=item_import_seq(it, ord_ids),
+                import_seq=item_import_seq(it, allowed_ids),
                 evidence=ev,
             ))
         else:
@@ -1113,7 +1116,7 @@ def load_snapshot(catalog: Catalog, target_path_or_id, *, source_id: int = 0,
                 target_paths=[],
                 checked_at="",
                 is_snapshot=True,
-                import_seq=item_import_seq(it, ord_ids),
+                import_seq=item_import_seq(it, allowed_ids),
                 evidence={},
             ))
     safety = check_target_safety(catalog, target["root"])
