@@ -550,8 +550,10 @@ class Catalog:
                         db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {spec}")
             db.execute("CREATE INDEX IF NOT EXISTS file_digest ON files(sha) WHERE sha<>''")
             db.execute("CREATE INDEX IF NOT EXISTS file_identity ON files(ident) WHERE ident<>''")
-            from . import archive_status
+            from . import archive_status, archive_history
             archive_status.ensure_schema(db)
+            archive_history.ensure_schema(db)
+            archive_history.recover_interrupted_batches(db)
 
     @contextmanager
     def db(self):

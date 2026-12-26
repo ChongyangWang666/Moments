@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
-from . import media
+from . import archive_history, archive_status, media
 from .library import Catalog, Control, File, Item, Stopped, normalized, within
 
 
@@ -252,85 +252,225 @@ def _csv_row(writer, values):
 
 def result_summary(result):
     counts = [("copied", "已复制"), ("existing", "已存在"), ("partial", "部分保存"),
-              ("pending", "暂缓"), ("failed", "失败")]
-    title = "已停止" if result["canceled"] else "归档结果"
-    return "  ·  ".join([title] + [f"{label} {result[key]:,}" for key, label in counts if result[key]])
+              ("pending", "暂缓"), ("failed", "失败"), ("unexecuted", "未执行")]
+    title = "已停止" if result.get("canceled") else "归档结果"
+    return "  ·  ".join([title] + [f"{label} {result.get(key, 0):,}" for key, label in counts if result.get(key, 0)])
 
 
-def execute(catalog: Catalog, plan: Plan, control: Control):
-    root = safe_folder(catalog,plan.root)
+def _item_planned_spec(entry: Entry, root: Path) -> dict:
+    item = entry.item
+    ik = archive_status.item_key(item)
+    expected = " · ".join(str(c.dest.relative_to(root)) for c in entry.copies) if entry.copies else ""
+    comp_snap = [
+        dict(
+            role=c.source.kind,
+            file_id=c.source.id,
+            source_id=c.source.source,
+            source_path=c.source.path,
+            dest_path=str(c.dest),
+            size=c.source.size,
+            modified=c.source.modified,
+            ident=c.source.ident,
+            cid=c.source.cid,
+            skip=bool(c.skip),
+        )
+        for c in entry.copies
+    ] or [
+        dict(
+            role=f.kind,
+            file_id=f.id,
+            source_id=f.source,
+            source_path=f.path,
+            dest_path="",
+            size=f.size,
+            modified=f.modified,
+            ident=f.ident,
+            cid=f.cid,
+            skip=False,
+        )
+        for f in item.parts
+    ]
+    return dict(
+        item_ref=str(item.id),
+        item_key=ik,
+        source_scope=item.scope,
+        stamp=item.stamp,
+        evidence=item.evidence,
+        expected_dest=expected,
+        components_snapshot=comp_snap,
+        files=[
+            dict(
+                role=c.source.kind,
+                source_file_id=c.source.id,
+                source_path=c.source.path,
+                dest_path=str(c.dest),
+                size=c.source.size,
+            )
+            for c in entry.copies
+        ],
+    )
+
+
+def execute(
+    catalog: Catalog,
+    plan: Plan,
+    control: Control,
+    *,
+    entry: str = "library",
+    mode: str = "manual",
+    parent_batch_id: str = "",
+    source_scope: str = "all",
+    options: dict | None = None,
+):
+    root = safe_folder(catalog, plan.root)
     if root != plan.root or not root.is_dir():
         raise ValueError("目标路径已改变，请重新预览")
     total, done = plan.size, 0
     if shutil.disk_usage(root).free < total:
         raise OSError("目标磁盘可用空间不足")
+    target_row = archive_status.ensure_target(catalog, root)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-    logdir = catalog.folder/"归档记录"
+    logdir = catalog.folder / "归档记录"
     logdir.mkdir(exist_ok=True)
-    manifest = logdir/f"{stamp}-{uuid4().hex[:10]}.csv"
-    result = dict(copied=0, existing=0, partial=0, pending=0, failed=0,
-                  canceled=False, manifest=str(manifest), target=str(root), first_error="")
+    batch_id = archive_history.new_batch_id()
+    manifest = logdir / f"{stamp}-{batch_id[-8:]}.csv"
+    result = dict(
+        copied=0, existing=0, partial=0, pending=0, failed=0, unexecuted=0,
+        canceled=False, manifest=str(manifest), target=str(root), first_error="",
+        batch_id=batch_id, written_files=0, written_bytes=0, scan_warning="",
+    )
+    planned_specs = [_item_planned_spec(e, root) for e in plan.entries]
+    item_ids, file_ids_by_item = archive_history.create_batch(
+        catalog,
+        batch_id=batch_id,
+        planned_entries=planned_specs,
+        target_id=target_row["id"],
+        target_uid=target_row["uid"],
+        target_root=str(root),
+        target_volume=target_row["volume_serial"] or target_row["volume"],
+        entry=entry,
+        mode=mode,
+        parent_batch_id=parent_batch_id,
+        source_scope=source_scope,
+        options=options,
+        manifest_path=str(manifest),
+        cutoff_seq=getattr(plan, "cutoff_seq", 0),
+        full_scope=bool(getattr(plan, "full_scope", False)),
+    )
+
     def report(size):
         nonlocal done
         done += size
-        control.progress(f"复制并校验  ·  {media.human_size(done)} / {media.human_size(total)}",done,total)
-    with manifest.open("x",encoding="utf-8-sig",newline="") as fp, catalog.db() as db:
+        control.progress(f"复制并校验  ·  {media.human_size(done)} / {media.human_size(total)}", done, total)
+
+    with manifest.open("x", encoding="utf-8-sig", newline="") as fp:
         writer = csv.writer(fp)
-        writer.writerow(["项目编号","拍摄时间","时间来源","源路径","目标路径","字节","SHA256","文件结果","项目状态"])
-        for entry in plan.entries:
-            item = entry.item
+        writer.writerow(["项目编号", "拍摄时间", "时间来源", "源路径", "目标路径", "字节", "SHA256", "文件结果", "项目状态"])
+        for entry_obj, bi_id, bf_ids in zip(plan.entries, item_ids, file_ids_by_item):
+            item = entry_obj.item
+
             def record(c, status, group):
-                _csv_row(writer,[item.id,item.stamp,item.evidence,c.source.path if c else item.main.path,
-                                 str(c.dest) if c else "",c.source.size if c else "",c.sha if c else "",status,group])
-            if entry.reason:
+                _csv_row(writer, [
+                    item.id, item.stamp, item.evidence,
+                    c.source.path if c else item.main.path,
+                    str(c.dest) if c else "",
+                    c.source.size if c else "",
+                    c.sha if c else "",
+                    status, group,
+                ])
+
+            if entry_obj.reason:
                 result["pending"] += 1
-                record(None,entry.reason,"暂缓")
+                archive_history.update_item(catalog, bi_id, result="pending", reason=entry_obj.reason)
+                record(None, entry_obj.reason, "暂缓")
+                fp.flush()
                 continue
+
             completed = []
             try:
                 control.check()
-                folder = entry.copies[0].dest.parent
-                safe_folder(catalog,folder,root)
-                folder.mkdir(exist_ok=True,parents=True)
-                safe_folder(catalog,folder,root)
-                for c in entry.copies:
+                folder = entry_obj.copies[0].dest.parent
+                safe_folder(catalog, folder, root)
+                folder.mkdir(exist_ok=True, parents=True)
+                safe_folder(catalog, folder, root)
+                for c, bf_id in zip(entry_obj.copies, bf_ids):
                     control.check()
-                    completed.append((c, _copy_verified(c,control,report)))
-                if entry.partial:
-                    key, state = "partial","部分保存"
-                elif all(c.skip for c in entry.copies):
-                    key, state = "existing","已存在"
+                    try:
+                        msg = _copy_verified(c, control, report)
+                    except Stopped:
+                        archive_history.update_file(catalog, bf_id, status="unexecuted", error="已停止")
+                        raise
+                    except (OSError, ValueError) as fexc:
+                        archive_history.update_file(catalog, bf_id, status="failed", error=str(fexc))
+                        raise
+                    now_ts = datetime.now().isoformat(" ", timespec="seconds")
+                    archive_history.update_file(
+                        catalog, bf_id,
+                        status=("skipped" if c.skip else "copied"),
+                        source_sha=c.sha, dest_sha=c.sha, verified_at=now_ts,
+                    )
+                    completed.append((c, msg))
+                if entry_obj.partial:
+                    key, state = "partial", "部分保存"
+                elif all(c.skip for c in entry_obj.copies):
+                    key, state = "existing", "已存在"
                 else:
-                    key, state = "copied","完整"
-                for c,msg in completed:
-                    record(c,msg,state)
-                    db.execute("UPDATE files SET sha=? WHERE id=? AND modified=?",
-                               (c.sha,c.source.id,c.source.modified))
-                    if not entry.partial:
-                        db.execute("INSERT OR REPLACE INTO receipts VALUES(?,?,?,?,?)",
-                                   (c.source.id,c.source.modified,str(c.dest),c.sha,stamp))
+                    key, state = "copied", "完整"
+                with catalog.db() as db:
+                    for c, msg in completed:
+                        record(c, msg, state)
+                        db.execute(
+                            "UPDATE files SET sha=? WHERE id=? AND modified=?",
+                            (c.sha, c.source.id, c.source.modified),
+                        )
+                        if not entry_obj.partial:
+                            db.execute(
+                                "INSERT OR REPLACE INTO receipts VALUES(?,?,?,?,?)",
+                                (c.source.id, c.source.modified, str(c.dest), c.sha, stamp),
+                            )
+                archive_history.update_item(
+                    catalog, bi_id, result=key,
+                    reason=("仅存已有部分" if key == "partial" else ("已有相同文件" if key == "existing" else "")),
+                )
                 result[key] += 1
-                db.commit()
             except (OSError, ValueError, Stopped) as exc:
-                for c,msg in completed:
-                    record(c,msg,"未完成")
-                for c in entry.copies[len(completed):]:
-                    record(c,str(exc) or "已停止","未完成")
-                if isinstance(exc,Stopped):
+                for c, msg in completed:
+                    record(c, msg, "未完成")
+                for c, bf_id in zip(entry_obj.copies[len(completed):], bf_ids[len(completed):]):
+                    record(c, str(exc) or "已停止", "未完成")
+                    if isinstance(exc, Stopped):
+                        archive_history.update_file(catalog, bf_id, status="unexecuted", error="已停止")
+                if isinstance(exc, Stopped):
+                    archive_history.update_item(catalog, bi_id, result="unexecuted", reason="任务已停止")
                     result["canceled"] = True
                     break
+                for bf_id in bf_ids[len(completed) + 1:]:
+                    archive_history.update_file(catalog, bf_id, status="unexecuted", error="前序文件失败未执行")
+                archive_history.update_item(catalog, bi_id, result="failed", reason=str(exc))
                 result["failed"] += 1
                 result["first_error"] = result["first_error"] or str(exc)
             finally:
                 fp.flush()
+
+    final_counts = archive_history.finalize_batch(
+        catalog, batch_id, canceled=result["canceled"], first_error=result["first_error"],
+    )
+    for k in ("copied", "existing", "partial", "pending", "failed", "unexecuted", "written_files", "written_bytes"):
+        result[k] = final_counts[k]
+
     if result["copied"] or result["existing"] or result["partial"]:
-        control.progress("正在关联归档目录",force=True)
-        sid=catalog.register_archive(root)
-        result["source"]=sid
+        control.progress("正在关联归档目录", force=True)
+        sid = catalog.register_archive(root)
+        result["source"] = sid
         try:
-            catalog.scan(control,{sid})
+            catalog.scan(control, {sid})
+            archive_history.set_scan_result(catalog, batch_id, source_id=sid, scan_warning="")
         except Stopped:
-            result["canceled"]=True
-        except OSError as exc:
-            result["first_error"]=f"归档已保存，刷新目录失败 · {exc}"
+            result["canceled"] = True
+            archive_history.set_scan_result(catalog, batch_id, source_id=sid, scan_warning="归档已写入，但刷新索引已停止，请重新扫描")
+        except (OSError, ValueError) as exc:
+            warning = f"归档已写入，但刷新索引失败：{exc}"
+            result["scan_warning"] = warning
+            result["first_error"] = result["first_error"] or warning
+            archive_history.set_scan_result(catalog, batch_id, source_id=sid, scan_warning=warning)
     return result
