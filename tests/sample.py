@@ -60,9 +60,10 @@ def still(path, stamp="2024:10:01 18:42:05", cid="", index=0):
     scene(index).save(path,exif=info)
 
 
-def clip(path, cid="", codec="libx264", index=0, seconds=1):
+def clip(path, cid="", codec="libx264", index=0, seconds=1, stamp="2024-10-01T18:42:04+0800"):
     with av.open(str(path),"w",options={"movflags":"use_metadata_tags"}) as vid:
-        vid.metadata["com.apple.quicktime.creationdate"]="2024-10-01T18:42:04+0800"
+        if stamp:
+            vid.metadata["com.apple.quicktime.creationdate"]=stamp
         if cid:
             vid.metadata["com.apple.quicktime.content.identifier"]=cid
         s=vid.add_stream(codec,rate=12)
@@ -93,3 +94,94 @@ def fixture(folder):
     (folder/"旅行备份").mkdir(exist_ok=True)
     (folder/"旅行备份"/"IMG_8250.JPG").write_bytes((folder/"IMG_8250.JPG").read_bytes())
     return folder
+
+
+P2_CID = "A1B2C3D4-E5F6-4789-8ABC-1234567890EF"
+
+
+def archive_fixture(root):
+    """Build fixed 0.4.0 acceptance fixture: sources A/B, targets X/Y, items P1-P6."""
+    import os
+    import shutil
+
+    root = Path(root)
+    src_a = root / "来源A"
+    src_b = root / "来源B"
+    dst_x = root / "目标X"
+    dst_y = root / "目标Y"
+    for p in (src_a, src_b, dst_x, dst_y):
+        p.mkdir(parents=True, exist_ok=True)
+
+    # P1: Photo in A, identical copy in B, independent verified copy in X.
+    p1_a = src_a / "P1_photo.JPG"
+    still(p1_a, "2024:08:10 10:00:00", index=0)
+    p1_b = src_b / "P1_photo.JPG"
+    shutil.copy2(p1_a, p1_b)
+    p1_x = dst_x / "2024" / "08" / "P1_photo.JPG"
+    p1_x.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(p1_a, p1_x)
+
+    # P2: Complete Live Photo + AAE in A, JPG only in B, JPG + AAE (missing MOV) in X.
+    p2_jpg_a = src_a / "P2_live.JPG"
+    p2_mov_a = src_a / "P2_live.MOV"
+    p2_aae_a = src_a / "P2_live.AAE"
+    still(p2_jpg_a, "2024:09:15 12:30:00", cid=P2_CID, index=1)
+    clip(p2_mov_a, P2_CID, codec="libx264", index=1, seconds=1, stamp="2024-09-15T12:30:00+0800")
+    p2_aae_a.write_bytes(b"<plist><key>item</key><string>P2</string></plist>")
+    p2_jpg_b = src_b / "P2_live.JPG"
+    shutil.copy2(p2_jpg_a, p2_jpg_b)
+    p2_jpg_x = dst_x / "2024" / "09" / "P2_live.JPG"
+    p2_aae_x = dst_x / "2024" / "09" / "P2_live.AAE"
+    p2_jpg_x.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(p2_jpg_a, p2_jpg_x)
+    shutil.copy2(p2_aae_a, p2_aae_x)
+
+    # P3: Dated video in A, absent in X.
+    p3_a = src_a / "P3_video.MOV"
+    clip(p3_a, codec="libx264", index=2, seconds=1, stamp="2024-10-02T09:00:00+0800")
+
+    # P4: Undated photo in A, absent in X (deferred by default in preview).
+    p4_a = src_a / "P4_nodate.JPG"
+    still(p4_a, "", index=3)
+
+    # P5: Photo in A, old receipt in X whose file was replaced with same size & restored mtime.
+    p5_a = src_a / "P5_replaced.JPG"
+    still(p5_a, "2024:07:20 15:00:00", index=4)
+    p5_orig_bytes = p5_a.read_bytes()
+    p5_st = p5_a.stat()
+    p5_x = dst_x / "2024" / "07" / "P5_replaced.JPG"
+    p5_x.parent.mkdir(parents=True, exist_ok=True)
+    p5_x.write_bytes(b"R" * len(p5_orig_bytes))
+    os.utime(p5_x, ns=(p5_st.st_atime_ns, p5_st.st_mtime_ns))
+
+    # P6: Standalone photo in B, absent in X (test simulates unreadable after scan).
+    p6_b = src_b / "P6_unreadable.JPG"
+    still(p6_b, "2024:11:05 08:20:00", index=5)
+
+    return dict(
+        root=root,
+        src_a=src_a,
+        src_b=src_b,
+        dst_x=dst_x,
+        dst_y=dst_y,
+        p1=dict(a=p1_a, b=p1_b, x=p1_x),
+        p2=dict(jpg_a=p2_jpg_a, mov_a=p2_mov_a, aae_a=p2_aae_a, jpg_b=p2_jpg_b, jpg_x=p2_jpg_x, aae_x=p2_aae_x, cid=P2_CID),
+        p3=dict(a=p3_a),
+        p4=dict(a=p4_a),
+        p5=dict(a=p5_a, x=p5_x, sha=media.digest(p5_a), modified=p5_st.st_mtime_ns),
+        p6=dict(b=p6_b),
+    )
+
+
+def seed_archive_receipts(catalog, fx):
+    """Insert historical P5 receipt pointing to the replaced file in target X."""
+    from moments.library import normalized
+
+    with catalog.db() as db:
+        row = db.execute("SELECT id, modified FROM files WHERE key=?", (normalized(fx["p5"]["a"]),)).fetchone()
+        if not row:
+            raise ValueError("P5 source file must be scanned before seeding receipt")
+        db.execute(
+            "INSERT OR REPLACE INTO receipts(file, modified, dest, sha, stamp) VALUES(?,?,?,?,?)",
+            (row["id"], row["modified"], str(fx["p5"]["x"]), fx["p5"]["sha"], "20240720-160000"),
+        )
