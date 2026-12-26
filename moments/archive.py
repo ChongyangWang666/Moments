@@ -494,38 +494,196 @@ def prepare(
     return plan
 
 
-def _resolve_batch_items(catalog: Catalog, batch_id: str, wanted_result: str) -> tuple[dict, list[Item]]:
+def _candidate_matches_snapshot(
+    f: File,
+    cs: dict,
+    expected_sha: str,
+    control: Control,
+    hash_cache: dict[str, str],
+) -> tuple[bool, bool, str]:
+    """Verify candidate file f against component snapshot cs.
+
+    Returns (matched, changed_flag, verified_sha).
+    """
+    if f.kind != cs.get("role", f.kind) or not f.available or f.missing:
+        return False, False, ""
+    if cs.get("size") is not None and f.size != cs["size"]:
+        return False, True, ""
+    if expected_sha:
+        try:
+            key = normalized(f.path)
+            if key not in hash_cache:
+                st = media.local_stat(f.path)
+                hash_cache[key] = archive_status.verified_digest(
+                    f.path, control.check, size=st.st_size, modified=st.st_mtime_ns
+                )
+            actual_sha = hash_cache[key]
+        except OSError:
+            return False, False, ""
+        if actual_sha == expected_sha:
+            return True, False, actual_sha
+        return False, True, actual_sha
+    # No digest recorded in snapshot: require strong file identity + size + modified match.
+    snap_ident = cs.get("ident") or ""
+    if not snap_ident:
+        return False, False, ""
+    try:
+        st = media.local_stat(f.path)
+    except OSError:
+        return False, False, ""
+    actual_ident = archive_status.identity(st)
+    if (
+        actual_ident == snap_ident
+        and st.st_size == cs.get("size")
+        and st.st_mtime_ns == cs.get("modified")
+        and (not cs.get("source_id") or f.source == cs["source_id"])
+    ):
+        return True, False, ""
+    return False, True, ""
+
+
+def _resolve_batch_items(
+    catalog: Catalog,
+    batch_id: str,
+    wanted_result: str,
+    control: Control | None = None,
+) -> tuple[dict, list[Item]]:
+    batch, items, _ = _resolve_batch_entries(catalog, batch_id, wanted_result, control)
+    return batch, items
+
+
+def _resolve_batch_entries(
+    catalog: Catalog,
+    batch_id: str,
+    wanted_result: str,
+    control: Control | None = None,
+) -> tuple[dict, list[Item], list[tuple[dict, str]]]:
+    """Resolve historical batch items back to verified current source files.
+
+    Never trusts file_id or path alone: validates role, source scope, size, modified,
+    identity, and current SHA-256 (when known). Unresolvable/changed items are returned
+    separately so callers retain them visibly instead of dropping or replacing them.
+    """
+    ctl = control or Control()
     batch = archive_history.get_batch(catalog, batch_id)
     if not batch:
         raise ValueError("未找到指定的归档批次")
     saved_items = archive_history.list_batch_items(catalog, batch_id, result=wanted_result)
+    all_files_rows = archive_history.list_batch_files(catalog, batch_id)
+    bf_by_item = {}
+    for bf in all_files_rows:
+        bf_by_item.setdefault(bf["batch_item_id"], []).append(bf)
+
+    ord_ids = archive_status.ordinary_source_ids(catalog)
     all_now = catalog.all_items()
-    by_key = {}
-    by_fid = {}
-    by_path = {}
+    files_by_kind_size = {}
+    files_by_id = {}
+    files_by_path = {}
     for it in all_now:
-        by_key[archive_status.item_key(it)] = it
-        for f in it.files:
-            by_fid[f.id] = it
-            by_path[normalized(f.path)] = it
-    resolved = []
-    seen = set()
+        for f in it.files + it.extras:
+            files_by_id[f.id] = f
+            files_by_path[normalized(f.path)] = f
+            if f.source in ord_ids and not f.missing:
+                files_by_kind_size.setdefault((f.kind, f.size), []).append(f)
+
+    resolved: list[Item] = []
+    unresolved: list[tuple[dict, str]] = []
+    hash_cache: dict[str, str] = {}
+    batch_scope_str = str(batch.get("source_scope") or "all")
+    forced_sid = int(batch_scope_str[4:]) if batch_scope_str.startswith("src:") and batch_scope_str[4:].isdigit() else 0
+
     for si in saved_items:
-        found = by_key.get(si["item_key"])
-        if not found:
-            for cs in si.get("components_snapshot", []):
-                found = by_fid.get(cs.get("file_id")) or by_path.get(normalized(cs.get("source_path", "")))
-                if found:
-                    break
-        if not found and si.get("item_ref", "").isdigit():
-            found = by_fid.get(int(si["item_ref"]))
-        if found:
-            scope = int(si.get("source_scope") or 0)
-            view = found.at_source(scope) if scope else found
-            if view is not None and view.id not in seen:
-                seen.add(view.id)
-                resolved.append(view)
-    return batch, resolved
+        comp_snaps = list(si.get("components_snapshot") or [])
+        bf_rows = bf_by_item.get(si["id"], [])
+        if not comp_snaps:
+            unresolved.append((si, "无法确认原文件（缺少组件版本证据，请重新选择并预览）"))
+            continue
+        scope = forced_sid or int(si.get("source_scope") or 0)
+        matched_parts: list[File] = []
+        matched_extras: list[File] = []
+        fail_reason = ""
+        for cs in comp_snaps:
+            role = cs.get("role", "photo")
+            # Merge digest evidence from component snapshot and persisted file row.
+            bf_match = next(
+                (
+                    b for b in bf_rows
+                    if b["role"] == role and (
+                        (cs.get("file_id") and b["source_file_id"] == cs["file_id"])
+                        or (cs.get("source_path") and normalized(b["source_path"]) == normalized(cs["source_path"]))
+                    )
+                ),
+                None,
+            )
+            expected_sha = (
+                cs.get("sha")
+                or (bf_match.get("source_sha") if bf_match else "")
+                or (bf_match.get("dest_sha") if bf_match else "")
+                or ""
+            )
+            # Build candidate pool: check original path/id first, then same (kind, size) in allowed ordinary sources.
+            cands = []
+            seen_ids = set()
+            for f in (
+                files_by_id.get(cs.get("file_id")),
+                files_by_path.get(normalized(cs.get("source_path", ""))) if cs.get("source_path") else None,
+            ):
+                if f and f.id not in seen_ids and f.source in ord_ids and (not scope or f.source == scope):
+                    seen_ids.add(f.id)
+                    cands.append(f)
+            if expected_sha or cs.get("ident"):
+                for f in files_by_kind_size.get((role, cs.get("size")), []):
+                    if f.id not in seen_ids and (not scope or f.source == scope):
+                        seen_ids.add(f.id)
+                        cands.append(f)
+
+            # Evaluate candidates; note if original path changed while no identical copy exists.
+            orig_changed = False
+            hits = []
+            for f in cands:
+                is_orig = bool(
+                    (cs.get("file_id") and f.id == cs["file_id"])
+                    or (cs.get("source_path") and normalized(f.path) == normalized(cs["source_path"]))
+                )
+                ok, changed, vsha = _candidate_matches_snapshot(f, cs, expected_sha, ctl, hash_cache)
+                if ok:
+                    if vsha and not f.sha:
+                        f.sha = vsha
+                    hits.append(f)
+                elif changed and is_orig:
+                    orig_changed = True
+
+            if not hits:
+                if orig_changed:
+                    fail_reason = "源文件已变更（原路径内容或版本与原批次不一致，请重新选择并预览）"
+                elif not expected_sha and not cs.get("ident"):
+                    fail_reason = "无法确认原文件（缺少内容摘要与文件身份，请重新选择并预览）"
+                else:
+                    fail_reason = "无法确认原文件（原文件缺失或不可读，请重新选择并预览）"
+                break
+            # Prefer original path/source copy when multiple identical copies exist.
+            chosen_f = max(
+                hits,
+                key=lambda x: (
+                    bool(cs.get("source_path") and normalized(x.path) == normalized(cs["source_path"])),
+                    bool(cs.get("source_id") and x.source == cs["source_id"]),
+                    x.available,
+                    -x.id,
+                ),
+            )
+            if role == "extra":
+                matched_extras.append(chosen_f)
+            else:
+                matched_parts.append(chosen_f)
+
+        if fail_reason or not matched_parts:
+            unresolved.append((si, fail_reason or "无法确认原文件"))
+            continue
+        # Ensure photo precedes video for Live Photos.
+        matched_parts.sort(key=lambda x: (x.kind != "photo", x.id))
+        rebuilt = Item(matched_parts, [], matched_extras, "", 0, scope)
+        resolved.append(rebuilt)
+    return batch, resolved, unresolved
 
 
 def prepare_for_mode(
@@ -579,7 +737,7 @@ def prepare_for_mode(
         if not parent_batch_id:
             raise ValueError("缺少原批次编号")
         wanted = "failed" if mode == MODE_RETRY_FAILED else "unexecuted"
-        batch, items = _resolve_batch_items(catalog, parent_batch_id, wanted)
+        batch, items, unresolved = _resolve_batch_entries(catalog, parent_batch_id, wanted, control)
         opts = batch.get("options") or {}
         plan = prepare(
             catalog, items, batch["target_root"], control,
@@ -595,7 +753,24 @@ def prepare_for_mode(
             parent_batch_id=parent_batch_id,
             volume_fn=volume_fn,
         )
-        if not items:
+        # Retain unresolved / changed items visibly so nothing is silently dropped or replaced.
+        for si, ureason in unresolved:
+            cs0 = (si.get("components_snapshot") or [{}])[0]
+            stub_file = File(
+                id=int(cs0.get("file_id") or 0),
+                source=int(cs0.get("source_id") or 0),
+                path=str(cs0.get("source_path") or si.get("item_key") or "未知原文件"),
+                kind=str(cs0.get("role") or "photo"),
+                size=int(cs0.get("size") or 0),
+                modified=int(cs0.get("modified") or 0),
+                imported="", taken=str(si.get("stamp") or ""), zone="",
+                evidence=str(si.get("evidence") or ""), cid=str(cs0.get("cid") or ""),
+                model="", gps="", width=0, height=0, duration=0.0,
+                error=ureason, sha=str(cs0.get("sha") or ""), available=0,
+                corrected="", favorite=0, partner=0, ident=str(cs0.get("ident") or ""),
+            )
+            plan.entries.append(Entry(Item([stub_file], [], [], ureason, 0, int(si.get("source_scope") or 0)), reason=ureason))
+        if not items and not unresolved:
             plan.empty_message = "该批次没有可重试的失败项" if mode == MODE_RETRY_FAILED else "该批次没有未完成的项目"
         return plan
 
@@ -659,18 +834,20 @@ def prepare_for_mode(
 def _copy_verified(c, control, report):
     f, dest = c.source, c.dest
     f.verify()
+    expected_sha = c.sha or f.sha
     if c.skip:
         if dest.is_symlink() or media.local_stat(dest).st_size != f.size:
             raise OSError("已存在的文件发生变化")
-        if c.sha != media.digest(dest,control.check) or c.sha != media.digest(f.path,control.check):
+        if expected_sha != media.digest(dest, control.check) or expected_sha != media.digest(f.path, control.check):
             raise OSError("已存在的文件或源文件发生变化")
+        c.sha = expected_sha
         return "已有相同文件"
     if os.path.lexists(dest):
         raise FileExistsError("预览后出现同名文件，请重新预览")
     handle, temp = tempfile.mkstemp(prefix=".album-", suffix=".part", dir=dest.parent)
     try:
         h = hashlib.sha256()
-        with os.fdopen(handle,"wb") as out, open(f.path,"rb") as src:
+        with os.fdopen(handle, "wb") as out, open(f.path, "rb") as src:
             while True:
                 control.check()
                 data = src.read(2**20)
@@ -682,9 +859,10 @@ def _copy_verified(c, control, report):
             out.flush()
             os.fsync(out.fileno())
         f.verify()
-        c.sha = h.hexdigest()
-        if (f.sha and c.sha != f.sha) or os.path.getsize(temp) != f.size or c.sha != media.digest(temp,control.check):
-            raise OSError("文件校验未通过")
+        actual_sha = h.hexdigest()
+        if (expected_sha and actual_sha != expected_sha) or os.path.getsize(temp) != f.size or actual_sha != media.digest(temp, control.check):
+            raise OSError("源文件已变更或文件校验未通过")
+        c.sha = actual_sha
         os.utime(temp, ns=(f.modified, f.modified))
         control.check()
         # On Windows rename is atomic and refuses to replace an existing file.
@@ -726,6 +904,7 @@ def _item_planned_spec(entry: Entry, root: Path) -> dict:
             modified=c.source.modified,
             ident=c.source.ident,
             cid=c.source.cid,
+            sha=c.sha or c.source.sha or "",
             skip=bool(c.skip),
         )
         for c in entry.copies
@@ -740,6 +919,7 @@ def _item_planned_spec(entry: Entry, root: Path) -> dict:
             modified=f.modified,
             ident=f.ident,
             cid=f.cid,
+            sha=f.sha or "",
             skip=False,
         )
         for f in item.parts
@@ -828,6 +1008,20 @@ def execute(
         batch_id=batch_id, written_files=0, written_bytes=0, scan_warning="",
         cursor_advanced=False,
     )
+    # Capture current verified version digests BEFORE persisting the batch so later retries
+    # can detect same-size / same-mtime replacements even for files that failed before copying.
+    for e in plan.entries:
+        if e.reason:
+            continue
+        for c in e.copies:
+            if not c.sha and not c.source.sha and c.source.available:
+                try:
+                    st = media.local_stat(c.source.path)
+                    c.sha = archive_status.verified_digest(
+                        c.source.path, control.check, size=st.st_size, modified=st.st_mtime_ns
+                    )
+                except OSError:
+                    pass
     planned_specs = [_item_planned_spec(e, root) for e in plan.entries]
     item_ids, file_ids_by_item = archive_history.create_batch(
         catalog,
