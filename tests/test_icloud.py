@@ -174,8 +174,8 @@ class TestICloud(unittest.TestCase):
         opened = []
 
         def guard_digest(path, checkpoint=lambda: None):
-            opened.append(Path(path).name)
-            if Path(path).name != "synced_same.jpg":
+            opened.append(Path(path))
+            if Path(path) not in (synced_same, local_match, arch_file):
                 raise AssertionError(f"Must never hash placeholder: {path}")
             return orig_digest(path, checkpoint)
 
@@ -188,7 +188,7 @@ class TestICloud(unittest.TestCase):
              mock.patch.object(media, "metadata", side_effect=guard_meta):
             icloud.inventory(self.cat, self.ctrl, {rid}, archive_target=str(self.archive_dst), probe_fn=probe)
 
-        self.assertEqual(opened, ["synced_same.jpg"])
+        self.assertCountEqual(opened, [synced_same, local_match, arch_file])
         by_name = {r["name"]: r for r in icloud.list_entries(self.cat, root_id=rid)}
 
         # Hydrated + identical SHA in local & archive
@@ -245,8 +245,8 @@ class TestICloud(unittest.TestCase):
             "IMG_100.MOV": "cloud_only",
         }))
         by_name = {r["name"]: r for r in icloud.list_entries(self.cat, root_id=rid)}
-        self.assertEqual(by_name["IMG_100.HEIC"]["live_note"], "实况成对")
-        self.assertEqual(by_name["IMG_100.MOV"]["live_note"], "实况短片")
+        self.assertEqual(by_name["IMG_100.HEIC"]["live_note"], "疑似实况")
+        self.assertEqual(by_name["IMG_100.MOV"]["live_note"], "疑似实况")
         self.assertEqual(by_name["IMG_100.HEIC"]["archive_status"], "partial")
         self.assertEqual(by_name["IMG_100.MOV"]["local_status"], "offline")
 

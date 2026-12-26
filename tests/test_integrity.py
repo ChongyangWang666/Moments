@@ -115,3 +115,84 @@ class TestIntegrity(unittest.TestCase):
             self.cat.edit_source(self.sid, relocate=self.b, control=self.control)
         self.assertEqual(Path(self.cat.sources()[0]["root"]), self.a)
         self.assertTrue(all(i.favorite and Path(i.main.path).parent == self.a for i in self.cat.all_items()))
+
+    def test_archive_receipt_cannot_validate_a_replacement(self):
+        still(self.a / "pic.jpg")
+        rid = icloud.add_root(self.cat, self.a, mode="manual")
+        plan = archive.prepare(self.cat, self.scan(), self.dest, self.control)
+        archive.execute(self.cat, plan, self.control)
+        def status():
+            icloud.inventory(self.cat, self.control, {rid}, archive_target=self.dest)
+            return icloud.list_entries(self.cat, root_id=rid)[0]["archive_status"]
+        self.assertEqual(status(), "verified")
+        path = plan.pending[0].dest
+        st = path.stat()
+        path.write_bytes(b"x" * st.st_size)
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+        self.assertEqual(status(), "review")
+        self.scan()
+        self.assertEqual(status(), "review")
+        path.rename(self.b / "moved.jpg")
+        self.assertEqual(status(), "review")
+
+    def test_archive_comparisons_follow_directory_across_roots_and_cancellation(self):
+        still(self.a / "pic.jpg")
+        shutil.copy2(self.a / "pic.jpg", self.b)
+        rid = icloud.add_root(self.cat, self.a, mode="manual")
+        icloud.add_root(self.cat, self.b, mode="manual")
+        archive.execute(self.cat, archive.prepare(self.cat, self.scan(), self.dest, self.control), self.control)
+        icloud.inventory(self.cat, self.control, archive_target=self.dest)
+        def statuses():
+            return [r["archive_status"] for r in icloud.list_entries(self.cat)]
+        self.assertEqual(statuses(), ["verified", "verified"])
+        icloud.reset_archive_scope(self.cat, self.dest)
+        self.assertEqual(statuses(), ["verified", "verified"])
+        other = self.root / "other"
+        other.mkdir()
+        self.control.cancel.set()
+        with self.assertRaises(Stopped):
+            icloud.compare_entries(self.cat, rid, other, control=self.control)
+        self.assertEqual(statuses(), ["review", "review"])
+        self.control.cancel.clear()
+        icloud.compare_entries(self.cat, None, self.dest, control=self.control)
+        self.assertEqual(statuses(), ["verified", "verified"])
+        row, = icloud.list_entries(self.cat, root_id=rid)
+        batch = icloud.create_batch(self.cat, rid, [row["id"]], target_archive=str(self.dest))
+        icloud.reset_archive_scope(self.cat, "")
+        icloud.recheck_batch(self.cat, batch, self.control, archive_target="")
+        self.assertEqual(statuses(), ["unset", "unset"])
+
+    def test_recheck_reads_current_batch_and_requires_both_live_components(self):
+        photo = self.a / "pic.jpg"
+        still(photo, cid=CID)
+        clip(self.a / "movie.mov", CID)
+        rid = icloud.add_root(self.cat, self.a, mode="manual")
+        plan = archive.prepare(self.cat, self.scan(), self.dest, self.control)
+        archive.execute(self.cat, plan, self.control)
+        def results():
+            icloud.inventory(self.cat, self.control, {rid}, archive_target=self.dest)
+            return {row["kind"]: row for row in icloud.list_entries(self.cat, root_id=rid)}
+        initial = results()
+        self.assertEqual([row["archive_status"] for row in initial.values()], ["verified"] * 2)
+        movie = next(c.dest for c in plan.pending if c.source.kind == "video")
+        movie.rename(self.b / movie.name)
+        self.assertEqual(results()["photo"]["archive_status"], "partial")
+        st = photo.stat()
+        photo.write_bytes(b"x" * st.st_size)
+        os.utime(photo, ns=(st.st_atime_ns, st.st_mtime_ns))
+        changed = results()["photo"]
+        self.assertNotEqual(changed["sha"], initial["photo"]["sha"])
+        self.assertNotEqual(changed["archive_status"], "verified")
+
+    def test_inventory_live_pair_is_filter_independent(self):
+        still(self.a / "pic.jpg", cid=CID)
+        clip(self.a / "renamed.mov", CID)
+        rid = icloud.add_root(self.cat, self.a, mode="manual")
+        icloud.inventory(self.cat, self.control)
+        for kind, note in [("photo", "实况成对"), ("video", "实况短片")]:
+            row, = icloud.list_entries(self.cat, root_id=rid, kind=kind)
+            self.assertEqual(row["live_note"], note)
+        (self.a / "renamed.mov").rename(self.b / "renamed.mov")
+        clip(self.a / "pic.mov", CID.replace("B", "E"))
+        icloud.inventory(self.cat, self.control)
+        self.assertEqual({r["live_note"] for r in icloud.list_entries(self.cat)}, {"实况标识冲突"})

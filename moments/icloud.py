@@ -18,7 +18,7 @@ from datetime import datetime
 from uuid import uuid4
 
 from . import media
-from .library import Control, Stopped, normalized, within
+from .library import Control, Stopped, identity, normalized, verified_digest, within
 
 # Win32 file attributes relevant to Cloud Files placeholders
 FILE_ATTRIBUTE_OFFLINE = 0x00001000
@@ -406,23 +406,24 @@ def _safe_local_digest_and_meta(path, size, modified, prev, control, read_exif):
         raise OSError("文件仍是云端占位")
     if (int(st.st_size), int(st.st_mtime_ns)) != (int(size), int(modified)):
         raise OSError("文件在盘点期间发生变化")
+    # A local replacement can preserve size and timestamp. Only metadata may be
+    # reused, and only when the freshly read content still matches.
+    sha = media.digest(path, control.check)
+    st2 = media.local_stat(path)
+    if (st2.st_size, st2.st_mtime_ns, identity(st2)) != (st.st_size, st.st_mtime_ns, identity(st)):
+        raise OSError("文件在校验期间发生变化")
     reuse = (
         prev is not None
+        and prev["sha"] == sha
         and is_hydrated(prev["cloud_state"])
         and prev["size"] == size
         and prev["modified"] == modified
         and not prev["error"]
     )
-    sha = prev["sha"] if reuse and prev["sha"] else ""
     date_taken = prev["date_taken"] if reuse else ""
     date_source = prev["date_source"] if reuse else ""
     cid = prev["cid"] if reuse else ""
     err = ""
-    if not sha:
-        sha = media.digest(path, control.check)
-        st2 = media.local_stat(path)
-        if (int(st2.st_size), int(st2.st_mtime_ns)) != (int(size), int(modified)):
-            raise OSError("文件在校验期间发生变化")
     if not date_taken or not cid:
         if read_exif and media.kind(path) in ("photo", "video"):
             info = media.metadata(path)
@@ -444,35 +445,57 @@ def _safe_local_digest_and_meta(path, size, modified, prev, control, read_exif):
     return sha, date_taken, date_source, cid, err
 
 
-def _sibling_and_cid_maps(entries):
-    stem_kinds = defaultdict(set)
-    cid_kinds = defaultdict(set)
+def _live_relations(entries):
+    """Resolve pairs in the whole root. Same stem alone is never proof."""
+    by_cid = defaultdict(list)
+    by_stem = defaultdict(list)
+    links = {}
     for e in entries:
-        if e["kind"] not in ("photo", "video"):
+        if e["kind"] == "extra":
+            links[e["id"]] = ("关联附件", None)
             continue
-        parent = normalized(Path(e["path"]).parent)
-        stem_kinds[(e["root_id"], parent, e["stem"])].add(e["kind"])
         if e["cid"]:
-            cid_kinds[(e["root_id"], e["cid"])].add(e["kind"])
-    return stem_kinds, cid_kinds
+            by_cid[e["root_id"], e["cid"]].append(e)
+        by_stem[e["root_id"], normalized(Path(e["path"]).parent), e["stem"]].append(e)
+    for group in by_cid.values():
+        versions = {(r["kind"], r["sha"] or r["id"]): r for r in group}
+        roles = {r["kind"]: r for r in versions.values()}
+        for e in group:
+            photo = e["kind"] == "photo"
+            if len(versions) == len(roles) == 2:
+                links[e["id"]] = ("实况成对" if photo else "实况短片",
+                                  roles["video" if photo else "photo"])
+            elif len(versions) > 1:
+                links[e["id"]] = ("配对待确认", None)
+            else:
+                links[e["id"]] = ("实况缺短片" if photo else "实况缺静图", None)
+    for group in by_stem.values():
+        unmatched = [e for e in group if not links.get(e["id"], ("", None))[1]]
+        if len({r["kind"] for r in unmatched}) < 2:
+            continue
+        if len(unmatched) > 2:
+            note = "配对待确认"
+        elif all(r["cid"] for r in unmatched):
+            note = "实况标识冲突"
+        else:
+            note = "疑似实况"
+        for e in unmatched:
+            links[e["id"]] = (note, None)
+    return links
 
 
-def live_note_for(entry, stem_kinds, cid_kinds):
-    kind = entry["kind"]
-    if kind == "extra":
-        return "关联附件"
-    if kind not in ("photo", "video"):
-        return ""
-    parent = normalized(Path(entry["path"]).parent)
-    sk = stem_kinds.get((entry["root_id"], parent, entry["stem"]), set())
-    ck = cid_kinds.get((entry["root_id"], entry["cid"]), set()) if entry["cid"] else set()
-    if "photo" in sk and "video" in sk:
-        return "实况成对" if kind == "photo" else "实况短片"
-    if "photo" in ck and "video" in ck:
-        return "实况成对" if kind == "photo" else "实况短片"
-    if entry["cid"]:
-        return "实况缺短片" if kind == "photo" else "实况缺静图"
-    return ""
+def reset_archive_scope(catalog, archive_target, *, rechecking=()):
+    """Never reuse a comparison for a different folder, even after a cancelled job."""
+    key = normalized(archive_target) if archive_target else ""
+    status, detail = (("review", "请复查当前归档目录") if key else ("unset", "未选择归档目录"))
+    with catalog.db() as db:
+        affected = [(row["id"],) for row in db.execute("SELECT id,compared_target FROM icloud_roots")
+                    if row["id"] in rechecking or row["compared_target"] != key]
+        if affected:
+            db.executemany("UPDATE icloud_entries SET archive_status=?,archive_detail=? WHERE root_id=?",
+                           [(status, detail, rid) for rid, in affected])
+            db.executemany("UPDATE icloud_roots SET compared_target=? WHERE id=?",
+                           [(key, rid) for rid, in affected])
 
 
 def compare_entries(catalog, root_id=None, archive_target="", control: Control | None = None):
@@ -483,6 +506,7 @@ def compare_entries(catalog, root_id=None, archive_target="", control: Control |
     if not roots:
         return dict(total=0, verified=0, suspected=0, missing=0, offline=0, insufficient=0)
 
+    reset_archive_scope(catalog, archive_target, rechecking=roots)
     target_norm = ""
     target_exists = False
     if archive_target:
@@ -498,7 +522,7 @@ def compare_entries(catalog, root_id=None, archive_target="", control: Control |
         local_sources = [dict(r) for r in db.execute("SELECT id,root,status,archive FROM sources WHERE enabled=1")]
         all_files = [
             dict(r) for r in db.execute(
-                """SELECT id,source,path,kind,size,sha,cid,available,missing
+                """SELECT id,source,path,kind,size,modified,ident,sha,cid,available,missing
                    FROM files WHERE trashed=0 AND missing=0
                    AND source IN (SELECT id FROM sources WHERE enabled=1)"""
             )
@@ -523,7 +547,7 @@ def compare_entries(catalog, root_id=None, archive_target="", control: Control |
             if within(s["root"], target_norm) or within(target_norm, s["root"]):
                 archive_source_ids.add(s["id"])
 
-    # Compute missing SHA-256 on demand ONLY for available local/archive files whose (kind, size)
+    # Recheck SHA-256 only for available local/archive files whose (kind, size)
     # matches a hydrated iCloud entry (never touches cloud placeholders or offline drives).
     hydrated_sizes = {
         (e["kind"], int(e["size"]))
@@ -531,39 +555,39 @@ def compare_entries(catalog, root_id=None, archive_target="", control: Control |
         if is_hydrated(e["cloud_state"]) and e["sha"] and e["size"] and int(e["size"]) > 0
     }
     sync_root_paths = [r["root"] for r in list_roots(catalog, active=True) if r["mode"] == "sync"]
-    if hydrated_sizes:
-        sha_updates = []
-        for f in all_files:
-            if control is not None:
-                control.check()
-            if f["sha"] or not f["size"] or int(f["size"]) <= 0:
-                continue
-            if (f["kind"], int(f["size"])) not in hydrated_sizes:
-                continue
-            if not f["available"] or source_offline.get(f["source"]):
-                continue
-            if any(within(f["path"], sr) for sr in sync_root_paths):
-                continue
-            try:
-                st = media.local_stat(f["path"])
-                if int(st.st_size) != int(f["size"]):
-                    continue
-                digest_val = media.digest(f["path"], control.check if control is not None else (lambda: None))
-                st2 = media.local_stat(f["path"])
-                if (int(st2.st_size), int(st2.st_mtime_ns)) != (int(st.st_size), int(st.st_mtime_ns)):
-                    continue
-                f["sha"] = digest_val
-                sha_updates.append((digest_val, f["id"], int(st.st_mtime_ns)))
-            except OSError:
-                continue
-        if sha_updates:
-            with catalog.db() as db:
-                db.executemany("UPDATE files SET sha=? WHERE id=? AND modified=?", sha_updates)
+    # Cached hashes and receipts only locate candidates. Recheck current bytes before
+    # reporting a verified copy, including same-size replacements with preserved dates.
+    sha_updates = []
+    only_root = next(iter(roots.values()))["root"] if len(roots) == 1 else None
+    for index, f in enumerate(all_files):
+        old_sha, f["sha"] = f["sha"], ""
+        if control is not None:
+            control.check()
+        if (f["kind"], f["size"]) not in hydrated_sizes:
+            continue
+        if not f["available"] or source_offline.get(f["source"]):
+            continue
+        if only_root and within(f["path"], only_root):
+            continue
+        if any(within(f["path"], sr) for sr in sync_root_paths):
+            continue
+        if control is not None:
+            control.progress(f"核对现有副本  ·  {index+1:,} / {len(all_files):,}", index, len(all_files))
+        try:
+            digest = verified_digest(f["path"], control.check if control else (lambda: None),
+                                     size=f["size"], modified=f["modified"], ident=f["ident"])
+        except OSError:
+            continue
+        f["sha"] = digest
+        if digest != old_sha:
+            sha_updates.append((digest, f["id"], f["modified"]))
+    if sha_updates:
+        with catalog.db() as db:
+            db.executemany("UPDATE files SET sha=? WHERE id=? AND modified=?", sha_updates)
 
     # Pre-index files inside the chosen archive target (Question 3)
     arch_by_sha = defaultdict(list)
     arch_by_name_size = defaultdict(list)
-    arch_by_stem = defaultdict(set)
     arch_has_indexed = False
     if target_norm and target_exists:
         for f in all_files:
@@ -576,23 +600,9 @@ def compare_entries(catalog, root_id=None, archive_target="", control: Control |
                     arch_by_sha[(f["kind"], f["sha"])].append((f["path"], stem, parent))
                 if f["size"] and f["size"] > 0:
                     arch_by_name_size[(f["kind"], p.name.casefold(), int(f["size"]))].append((f["path"], stem, parent))
-                if f["kind"] in ("photo", "video"):
-                    arch_by_stem[(parent, stem)].add(f["kind"])
-    receipt_by_sha = {}
-    if target_norm and target_exists:
-        for rc in receipts:
-            if rc["sha"] and within(rc["dest"], target_norm) and os.path.isfile(rc["dest"]):
-                receipt_by_sha.setdefault(rc["sha"], rc["dest"])
-
-    # Pre-index sibling hints inside icloud entries so Live Photo completeness is checked
-    stem_kinds, cid_kinds = _sibling_and_cid_maps(entries)
-    entries_by_partner = defaultdict(list)
-    for e in entries:
-        if e["kind"] in ("photo", "video"):
-            parent = normalized(Path(e["path"]).parent)
-            entries_by_partner[(e["root_id"], parent, e["stem"])].append(e)
-            if e["cid"]:
-                entries_by_partner[(e["root_id"], "cid", e["cid"])].append(e)
+    receipt_by_sha = {rc["sha"]: rc["dest"] for rc in receipts
+                      if rc["sha"] and target_norm and within(rc["dest"], target_norm)}
+    live_links = _live_relations(entries)
 
     # Build per-root local indices excluding that iCloud root itself
     local_indices_cache = {}
@@ -632,6 +642,8 @@ def compare_entries(catalog, root_id=None, archive_target="", control: Control |
     updates = []
     counts = dict(total=0, verified=0, suspected=0, missing=0, offline=0, insufficient=0)
     for e in entries:
+        if control is not None:
+            control.check()
         counts["total"] += 1
         n_sources, n_offline, by_sha, by_cid, by_name_size, by_size = get_local_index(e["root_id"])
         kind = e["kind"]
@@ -682,35 +694,24 @@ def compare_entries(catalog, root_id=None, archive_target="", control: Control |
             arch_status, arch_detail = "unset", "未选择归档目录"
         elif not target_exists:
             arch_status, arch_detail = "review", "归档目录离线或不存在"
+        elif within(e["path"], target_norm):
+            arch_status, arch_detail = "review", "归档目录包含当前盘点文件，请选择独立副本"
         elif hydrated and sha and (kind, sha) in arch_by_sha:
-            match_path, m_stem, m_parent = arch_by_sha[(kind, sha)][0]
-            # Check Live Photo partner completeness inside the archive directory
-            parent = normalized(Path(e["path"]).parent)
-            partners = [
-                o for o in (
-                    entries_by_partner.get((e["root_id"], parent, e["stem"]), [])
-                    + (entries_by_partner.get((e["root_id"], "cid", cid), []) if cid else [])
-                )
-                if o["kind"] in ("photo", "video") and o["kind"] != kind
-            ]
-            partner_missing = False
-            if partners:
-                for pt in partners:
-                    if pt["sha"] and (pt["kind"], pt["sha"]) in arch_by_sha:
-                        continue
-                    if pt["kind"] in arch_by_stem.get((m_parent, m_stem), set()):
-                        continue
-                    partner_missing = True
-                    break
-            if partner_missing:
+            matches = arch_by_sha[(kind, sha)]
+            note, partner = live_links.get(e["id"], ("", None))
+            match_path = matches[0][0]
+            if partner:
+                locations = {(s, p) for _, s, p in arch_by_sha.get((partner["kind"], partner["sha"]), [])}
+                match_path = next((path for path, s, p in matches if (s, p) in locations), "")
+            if note and kind != "extra" and (not partner or not match_path):
                 arch_status = "partial"
-                arch_detail = f"实况另一组件未在归档目录核实 · {match_path}"
+                arch_detail = f"实况另一组件未核实 · {matches[0][0]}"
             else:
                 arch_status = "verified"
                 arch_detail = f"已校验一致 · {match_path}"
         elif hydrated and sha and sha in receipt_by_sha:
-            arch_status = "verified"
-            arch_detail = f"归档回执已记录（建议刷新归档来源） · {receipt_by_sha[sha]}"
+            arch_status = "review"
+            arch_detail = f"仅有历史回执，当前文件未通过核对 · {receipt_by_sha[sha]}"
         elif (kind, name_cf, sz) in arch_by_name_size:
             match_path = arch_by_name_size[(kind, name_cf, sz)][0][0]
             arch_status = "review"
@@ -724,6 +725,8 @@ def compare_entries(catalog, root_id=None, archive_target="", control: Control |
 
         updates.append((local_status, local_detail, local_file_id, arch_status, arch_detail, e["id"]))
 
+    if control is not None:
+        control.check()
     with catalog.db() as db:
         db.executemany(
             """UPDATE icloud_entries
@@ -916,34 +919,28 @@ def list_entries(
     if root_id:
         where.append("e.root_id=?")
         params.append(root_id)
-    if month is not None:
-        where.append("e.month=?")
-        params.append(month)
-    if kind:
-        where.append("e.kind=?")
-        params.append(kind)
-    if cloud_state:
-        where.append("e.cloud_state=?")
-        params.append(cloud_state)
-    if local_status == "need_local":
-        where.append("e.local_status IN ('missing','offline','suspected','insufficient')")
-    elif local_status:
-        where.append("e.local_status=?")
-        params.append(local_status)
-    if archive_status:
-        where.append("e.archive_status=?")
-        params.append(archive_status)
     sql = f"""SELECT e.*, r.mode AS root_mode, r.root AS root_path
               FROM icloud_entries e JOIN icloud_roots r ON r.id=e.root_id
               WHERE {' AND '.join(where)}
               ORDER BY CASE WHEN e.month='' THEN 1 ELSE 0 END, e.month DESC, e.date_taken DESC, e.name ASC"""
     with catalog.db() as db:
         rows = [dict(r) for r in db.execute(sql, params)]
-    stem_kinds, cid_kinds = _sibling_and_cid_maps(rows)
+    live_links = _live_relations(rows)
     q = term.casefold().strip()
     out = []
     for r in rows:
-        r["live_note"] = live_note_for(r, stem_kinds, cid_kinds)
+        if month is not None and r["month"] != month:
+            continue
+        if kind and r["kind"] != kind or cloud_state and r["cloud_state"] != cloud_state:
+            continue
+        if local_status == "need_local":
+            if r["local_status"] not in ("missing", "offline", "suspected", "insufficient"):
+                continue
+        elif local_status and r["local_status"] != local_status:
+            continue
+        if archive_status and r["archive_status"] != archive_status:
+            continue
+        r["live_note"] = live_links.get(r["id"], ("", None))[0]
         if q:
             hay = " ".join((
                 r["name"], r["rel"], r["month"], r["date_taken"], r["live_note"],
@@ -1283,7 +1280,7 @@ def run_batch(
     probe_fn=None,
     free_space_fn=None,
     read_exif=True,
-    archive_target="",
+    archive_target=None,
 ):
     """Execute or resume a persisted iCloud download batch, skipping already hydrated items."""
     probe = probe_fn or probe_file
@@ -1326,7 +1323,7 @@ def run_batch(
         downloaded=0, pinned=0, requested=0, manual=0, failed=0,
         skipped=len(items) - len(todo), canceled=False, first_error="",
     )
-    target = archive_target or batch["target_archive"] or ""
+    target = (batch["target_archive"] or "") if archive_target is None else archive_target
     with catalog.db() as db:
         db.execute("UPDATE icloud_batches SET status='running', updated=? WHERE id=?", (now, batch_id))
         db.commit()
@@ -1397,7 +1394,7 @@ def run_batch(
     return res
 
 
-def recheck_batch(catalog, batch_id, control: Control, *, probe_fn=None, read_exif=True, archive_target=""):
+def recheck_batch(catalog, batch_id, control: Control, *, probe_fn=None, read_exif=True, archive_target=None):
     """Re-probe placeholder states in a batch (no hydration) and recompute local/archive diffs."""
     probe = probe_fn or probe_file
     with catalog.db() as db:
@@ -1413,7 +1410,7 @@ def recheck_batch(catalog, batch_id, control: Control, *, probe_fn=None, read_ex
                 (batch_id,),
             )
         ]
-    target = archive_target or batch["target_archive"] or ""
+    target = (batch["target_archive"] or "") if archive_target is None else archive_target
     res = dict(total=len(rows), ready=0, cloud_only=0, downloading=0, manual=0, failed=0,
                skipped_local=0, newly_hydrated=0, archivable=0)
     with catalog.db() as db:

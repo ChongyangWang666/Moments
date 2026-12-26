@@ -298,6 +298,7 @@ class ICloudDialog(QDialog):
         self.pref_file = catalog.folder / "last-target.txt"
         self.archive_target = self.pref_file.read_text(encoding="utf8").strip() if self.pref_file.exists() else ""
 
+        icloud.reset_archive_scope(catalog, self.archive_target)
         self.setWindowTitle("iCloud 盘点与分批下载")
         self.resize(1100, 720)
         self.setMinimumSize(920, 620)
@@ -849,25 +850,21 @@ class ICloudDialog(QDialog):
         folder = QFileDialog.getExistingDirectory(self, "选择用于比对的归档目录", self.archive_target)
         if not folder:
             return
-        self.archive_target = folder
-        self.target_edit.setText(folder)
-        if self.current_root_id:
-            rid = self.current_root_id
-            target = self.archive_target
-            self.status_lbl.setText("正在核对归档目录…")
-            self.start_task("compare", lambda ctl: icloud.compare_entries(self.catalog, rid, target, control=ctl))
-        else:
-            self.refresh_scope_and_cards()
+        self._set_archive_target(folder)
 
     def clear_archive_target(self):
-        if self.job:
-            return
-        self.archive_target = ""
-        self.target_edit.clear()
-        if self.current_root_id:
-            rid = self.current_root_id
-            self.status_lbl.setText("正在更新对比状态…")
-            self.start_task("compare", lambda ctl: icloud.compare_entries(self.catalog, rid, "", control=ctl))
+        if not self.job:
+            self._set_archive_target("")
+
+    def _set_archive_target(self, target):
+        self.archive_target = target
+        self.target_edit.setText(target)
+        if not target:
+            icloud.reset_archive_scope(self.catalog, "")
+            self.reload_state()
+        elif self.roots:
+            self.status_lbl.setText("正在核对归档目录…")
+            self.start_task("compare", lambda ctl: icloud.compare_entries(self.catalog, None, target, control=ctl))
         else:
             self.refresh_scope_and_cards()
 

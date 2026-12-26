@@ -376,7 +376,7 @@ CREATE TABLE IF NOT EXISTS icloud_roots(
  total INTEGER DEFAULT 0, cloud_only INTEGER DEFAULT 0,
  downloading INTEGER DEFAULT 0, downloaded INTEGER DEFAULT 0,
  pinned INTEGER DEFAULT 0, unknown INTEGER DEFAULT 0,
- note TEXT DEFAULT '');
+ note TEXT DEFAULT '', compared_target TEXT);
 CREATE TABLE IF NOT EXISTS icloud_entries(
  id INTEGER PRIMARY KEY, root_id INTEGER NOT NULL, path TEXT NOT NULL, key TEXT UNIQUE,
  rel TEXT DEFAULT '', name TEXT DEFAULT '', stem TEXT DEFAULT '', kind TEXT NOT NULL,
@@ -414,6 +414,7 @@ class Catalog:
             db.executescript(SCHEMA)
             # Additive migration preserves 0.1 catalogs and their user edits.
             for table,fields in {
+                "icloud_roots":{"compared_target":"TEXT"},
                 "sources":{"archive":"INTEGER DEFAULT 0","volume":"TEXT DEFAULT ''"},
                 "files":{"missing":"INTEGER DEFAULT 0","trashed":"INTEGER DEFAULT 0",
                          "ident":"TEXT DEFAULT ''","camera":"TEXT DEFAULT ''"}
