@@ -330,6 +330,8 @@ class ArchiveDialog(QDialog):
         self.source_id = source_id
         self.full_scope = full_scope
         self.volume_fn = volume_fn
+        self.locked_target = bool(parent_batch_id)
+        self.scope_label = scope
         self.plan = None
         self.job = None
         self.result_info = None
@@ -338,17 +340,22 @@ class ArchiveDialog(QDialog):
         title = layout()
         title.addWidget(label("按年月归档", "title"))
         title.addStretch()
-        mode_tag = archive.MODE_LABELS.get(mode, "")
-        scope_text = f"{scope}" + (f" · {mode_tag}" if mode_tag and mode != archive.MODE_MANUAL else "") + f" · {len(self.items):,} 项"
-        title.addWidget(label(scope_text, "accent"))
+        self.scope_lbl = label(self._format_scope_title(len(self.items)), "accent")
+        title.addWidget(self.scope_lbl)
         col.addLayout(title)
         target = layout()
         self.dest = QLineEdit(last_path)
         self.dest.setReadOnly(True)
         self.dest.setPlaceholderText("归档目录")
-        self.dest.setToolTip("选择独立目录，完成后自动加入图库来源")
+        self.dest.setToolTip(
+            "已锁定原批次目标；如需写往其他目录，请新建普通归档预览"
+            if self.locked_target else "选择独立目录，完成后自动加入图库来源"
+        )
         target.addWidget(self.dest, 1)
         self.pick = button("选择位置", self.choose, "folder")
+        self.pick.setEnabled(not self.locked_target)
+        if self.locked_target:
+            self.pick.setToolTip("重试、续做和暂缓重试已锁定原目标；如需写往其他目录，请新建普通归档预览")
         target.addWidget(self.pick)
         col.addLayout(target)
         options = layout()
@@ -412,7 +419,17 @@ class ArchiveDialog(QDialog):
         col.addLayout(bar)
         self.invalidate()
 
+    def _format_scope_title(self, count: int) -> str:
+        mode_tag = archive.MODE_LABELS.get(self.mode, "")
+        parts = [self.scope_label] if self.scope_label else []
+        if mode_tag and self.mode != archive.MODE_MANUAL and mode_tag not in self.scope_label:
+            parts.append(mode_tag)
+        parts.append(f"{count:,} 项")
+        return " · ".join(parts)
+
     def choose(self):
+        if self.locked_target:
+            return
         folder = QFileDialog.getExistingDirectory(self, "选择独立的归档目录", self.dest.text())
         if folder:
             self.dest.setText(folder)
@@ -456,14 +473,22 @@ class ArchiveDialog(QDialog):
                 self.catalog, target, ctl, source_id=self.source_id, selected_items=self.items, **kw), False)
 
     def copy(self):
-        if self.plan:
-            self.run("正在复制并校验", lambda ctl: archive.execute(
-                self.catalog, self.plan, ctl,
-                entry=self.entry_point, mode=self.mode,
-                parent_batch_id=self.parent_batch_id,
-                source_scope=(f"src:{self.source_id}" if self.source_id else "all"),
-                volume_fn=self.volume_fn,
-            ), True)
+        if not self.plan:
+            return
+        from .library import normalized
+        shown = self.dest.text().strip()
+        if not shown or normalized(shown) != normalized(str(self.plan.root)):
+            warn(self, "显示的目标路径与计划目录不一致，已阻止写入，请重新预览")
+            self.invalidate()
+            return
+        self.run("正在复制并校验", lambda ctl: archive.execute(
+            self.catalog, self.plan, ctl,
+            entry=self.entry_point, mode=self.mode,
+            parent_batch_id=self.parent_batch_id,
+            source_scope=(f"src:{self.source_id}" if self.source_id else "all"),
+            volume_fn=self.volume_fn,
+            expected_dest=shown,
+        ), True)
 
     def rescan_target(self):
         if not self.result_info or not self.result_info.get("source"):
@@ -564,8 +589,9 @@ class ArchiveDialog(QDialog):
     def complete(self):
         job, self.job = self.job, None
         self.back.setText("关闭")
-        for b in [self.check, self.pick, *self.opts]:
+        for b in [self.check, *self.opts]:
             b.setEnabled(True)
+        self.pick.setEnabled(not self.locked_target)
         self.progress.hide()
         self.pause.hide()
         job.deleteLater()
@@ -600,6 +626,7 @@ class ArchiveDialog(QDialog):
             self.check.setText("重新预览")
             return
         self.plan = job.result
+        self.scope_lbl.setText(self._format_scope_title(len(self.plan.entries)))
         self._populate_tree()
         pending = self.plan.pending
         n = sum(any(not c.skip for c in e.copies) for e in self.plan.entries)

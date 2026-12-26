@@ -1056,14 +1056,17 @@ class ArchiveCenter(QWidget):
                 full_scope=False,
             )
 
-    def _launch_dialog(self, items, *, mode: str, scope_label: str, full_scope: bool = False, parent_batch_id: str = "", target_path: str = ""):
+    def _launch_dialog(
+        self, items, *, mode: str, scope_label: str, full_scope: bool = False,
+        parent_batch_id: str = "", target_path: str = "", source_id_override: int | None = None,
+    ):
         if self.copying:
             return
         self.copying = True
         self._update_target_header()
         self._update_bottom_bar()
         dest = target_path or self.current_target_root
-        sid = int(self.source_box.currentData() or 0)
+        sid = int(self.source_box.currentData() or 0) if source_id_override is None else int(source_id_override)
         dlg = ArchiveDialog(
             self, self.catalog, items, scope_label, dest,
             mode=mode, entry_point="archive_center",
@@ -1204,12 +1207,20 @@ class ArchiveCenter(QWidget):
         if b and b.get("manifest_exists"):
             reveal(Path(b["manifest_path"]).parent)
 
+    def _batch_source_id(self, batch: dict) -> int:
+        scope = str(batch.get("source_scope") or "all")
+        return int(scope[4:]) if scope.startswith("src:") and scope[4:].isdigit() else 0
+
     def _open_batch_retry(self, mode: str):
         b = self._current_batch()
         if not b:
             return
         label_txt = "仅重试失败项" if mode == archive.MODE_RETRY_FAILED else "继续未完成"
-        self._launch_dialog([], mode=mode, scope_label=label_txt, parent_batch_id=b["batch_id"], target_path=b["target_root"])
+        self._launch_dialog(
+            [], mode=mode, scope_label=label_txt,
+            parent_batch_id=b["batch_id"], target_path=b["target_root"],
+            source_id_override=self._batch_source_id(b),
+        )
 
     def _open_batch_pending(self):
         b = self._current_batch()
@@ -1218,8 +1229,11 @@ class ArchiveCenter(QWidget):
         _, items = archive._resolve_batch_items(self.catalog, b["batch_id"], "pending")
         if not items:
             return warn(self, "未找到对应的暂缓项目，请先刷新图库来源")
-        self._launch_dialog(items, mode=archive.MODE_MANUAL, scope_label="解决暂缓项并预览",
-                            parent_batch_id=b["batch_id"], target_path=b["target_root"])
+        self._launch_dialog(
+            items, mode=archive.MODE_MANUAL, scope_label="解决暂缓项并预览",
+            parent_batch_id=b["batch_id"], target_path=b["target_root"],
+            source_id_override=self._batch_source_id(b),
+        )
 
     def _rescan_selected_batch(self):
         b = self._current_batch()

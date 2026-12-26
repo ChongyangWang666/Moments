@@ -548,7 +548,32 @@ def prepare_for_mode(
     """Unified preview builder for all 6 archive workflows."""
     ord_ids = sorted([source_id] if source_id else archive_status.ordinary_source_ids(catalog))
     cutoff_seq = archive_status.current_max_import_seq(catalog)
+    parent_batch = None
+    if parent_batch_id:
+        parent_batch = archive_history.get_batch(catalog, parent_batch_id)
+        if not parent_batch:
+            raise ValueError("未找到原批次记录")
+        if not parent_batch.get("target_root"):
+            raise ValueError("原批次缺少目标路径，无法继续重试")
+        if target and normalized(str(target)) != normalized(parent_batch["target_root"]):
+            raise ValueError("重试或续做已锁定原目标，如需写入其他目录请新建普通归档预览")
+        target = parent_batch["target_root"]
+        pscope = str(parent_batch.get("source_scope") or "all")
+        if pscope.startswith("src:") and pscope[4:].isdigit():
+            source_id = int(pscope[4:])
+            ord_ids = [source_id]
     target_row = archive_status.ensure_target(catalog, target, volume_fn=volume_fn)
+    if parent_batch:
+        if not Path(parent_batch["target_root"]).is_dir():
+            raise ValueError("原目标未连接，无法重试或续做")
+        if not target_row["confirmed"]:
+            raise ValueError("原目标卷或目录身份已变化，已阻止写入，请先重新确认并复查")
+        if parent_batch.get("target_uid") and target_row["uid"] != parent_batch["target_uid"]:
+            raise ValueError("原目标稳定身份已变化，已阻止写入")
+        pvol = parent_batch.get("target_volume") or ""
+        tvol = target_row["volume_serial"] or target_row["volume"] or ""
+        if pvol and tvol and pvol != tvol:
+            raise ValueError("原目标磁盘卷已变化，已阻止写入")
 
     if mode in (MODE_RETRY_FAILED, MODE_RESUME_INCOMPLETE):
         if not parent_batch_id:
@@ -751,7 +776,10 @@ def execute(
     source_scope: str = "all",
     options: dict | None = None,
     volume_fn=None,
+    expected_dest: str = "",
 ):
+    if expected_dest and normalized(str(expected_dest)) != normalized(str(plan.root)):
+        raise ValueError("显示的目标路径与计划目录不一致，已阻止写入，请重新预览")
     root = safe_folder(catalog, plan.root)
     if root != plan.root or not root.is_dir():
         raise ValueError("目标路径已改变，请重新预览")
@@ -773,6 +801,22 @@ def execute(
     target_row = archive_status.ensure_target(catalog, root, volume_fn=vfn)
     if not target_row["confirmed"]:
         raise ValueError("目标卷身份已变化，已阻止写入，请重新确认并复查")
+    if getattr(plan, "target_uid", "") and target_row["uid"] != plan.target_uid:
+        raise ValueError("目标稳定身份已变化，已阻止写入，请重新确认并复查")
+    if parent_batch_id:
+        pbatch = archive_history.get_batch(catalog, parent_batch_id)
+        if not pbatch:
+            raise ValueError("原批次不存在，已阻止写入")
+        if normalized(pbatch["target_root"]) != normalized(str(root)):
+            raise ValueError("重试或续做目标与原批次不一致，已阻止写入")
+        if pbatch.get("target_uid") and target_row["uid"] != pbatch["target_uid"]:
+            raise ValueError("原批次目标稳定身份已变化，已阻止写入")
+        pvol = pbatch.get("target_volume") or ""
+        tvol = target_row["volume_serial"] or target_row["volume"] or ""
+        if pvol and tvol and pvol != tvol:
+            raise ValueError("原批次目标磁盘卷已变化，已阻止写入")
+        if pbatch.get("source_scope"):
+            source_scope = pbatch["source_scope"]
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     logdir = catalog.folder / "归档记录"
     logdir.mkdir(exist_ok=True)
