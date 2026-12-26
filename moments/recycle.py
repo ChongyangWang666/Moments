@@ -56,6 +56,7 @@ class Removal:
     snapshot: tuple
     remaining: tuple
     last: tuple
+    scope_root: str = ""
 
     @property
     def prompt(self):
@@ -77,8 +78,14 @@ def inspect_removal(catalog,item,targets):
         raise ValueError("所选文件不属于此项目")
     if len(ids)>1 and not any(ids=={x.id for x in pair} for pair in local_pairs(item).values()):
         raise ValueError("只能同时回收同一位置的一组实况文件")
+    if item.scope and any(f.source!=item.scope for f in targets):
+        raise ValueError("所选路径不属于当前来源")
     snapshot=[]
+    scope_root=""
     with catalog.db() as db:
+        sync_roots=[r[0] for r in db.execute("SELECT root FROM icloud_roots WHERE mode='sync' AND enabled=1")]
+        if any(within(f.path,root) for f in targets for root in sync_roots):
+            raise ValueError("请在 iCloud 中管理同步目录里的文件")
         for f in item.files:
             row=db.execute("""SELECT f.*,s.root,s.enabled FROM files f JOIN sources s ON s.id=f.source
                 WHERE f.id=?""",(f.id,)).fetchone()
@@ -87,6 +94,8 @@ def inspect_removal(catalog,item,targets):
                 or row["ident"]!=f.ident or not within(f.path,row["root"])):
                 raise ValueError("图库记录已变化，请刷新后重试")
             if f.id in ids:
+                if item.scope:
+                    scope_root=row["root"]
                 key=safe_file(f)
             elif f.available:
                 key=identity(f.verify())
@@ -96,7 +105,7 @@ def inspect_removal(catalog,item,targets):
     kinds=sorted({f.kind for f in targets})
     counts=tuple((kind,sum(1 for f in item.files if f.kind==kind and f.available and f.id not in ids))
                  for kind in kinds)
-    return Removal(item,targets,tuple(snapshot),counts,tuple(k for k,n in counts if not n))
+    return Removal(item,targets,tuple(snapshot),counts,tuple(k for k,n in counts if not n),scope_root)
 
 
 def execute_removal(catalog,request,move=recycle_file):
@@ -133,13 +142,20 @@ def execute_removal(catalog,request,move=recycle_file):
     if not any(not x.missing for x in remaining):
         return None,failure
     updated=group_files(remaining+item.extras)
-    return next((it for it in updated if it.kind!="extra" and not it.missing),None),failure
+    choices=(it.at_source(item.scope) for it in updated if it.kind!="extra" and not it.missing)
+    return next((it for it in choices if it is not None),None),failure
 
 
-def _targets_for_item(item):
+def default_targets(item):
     f=item.main
+    if item.scope:
+        for part in item.parts:
+            if sum(x.source==item.scope and x.kind==part.kind and x.available for x in item.files)>1:
+                raise ValueError("当前来源有多个副本，请在详情中按路径选择")
     if item.kind=="live":
-        return local_pairs(item).get(normalized(Path(f.path).parent)) or [f]
+        pair=local_pairs(item).get(normalized(Path(f.path).parent))
+        if pair and all(not item.scope or x.source==item.scope for x in pair):
+            return pair
     return [f]
 
 
@@ -177,27 +193,32 @@ class BatchRemoval:
         return "".join(parts)
 
 
-def inspect_batch_removal(catalog,items,*,outside=0):
+def inspect_batch_removal(catalog,items,*,outside=0,control=None):
     requests=[]
     skipped=[]
     seen_files=set()
-    for item in items:
+    for index,item in enumerate(items):
+        if control is not None:
+            control.check()
+            control.progress(f"核对回收范围  ·  {index+1:,} / {len(items):,}",index,len(items))
         if item.kind=="extra":
             skipped.append((item,"附件请在详情中管理"))
             continue
         if not item.main.available:
             skipped.append((item,"文件缺失" if item.missing else "来源离线"))
             continue
-        targets=[f for f in _targets_for_item(item) if f.id not in seen_files]
-        if not targets:
-            continue
         try:
+            targets=[f for f in default_targets(item) if f.id not in seen_files]
+            if not targets:
+                continue
             req=inspect_removal(catalog,item,targets)
         except (ValueError,OSError) as exc:
             skipped.append((item,str(exc)))
             continue
         seen_files.update(f.id for f in req.targets)
         requests.append(req)
+    if control is not None:
+        control.check()
     if not requests:
         reasons=dict.fromkeys(reason for _,reason in skipped)
         detail="、".join(list(reasons)[:4]) or "无可用文件"

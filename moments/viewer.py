@@ -11,8 +11,7 @@ from PySide6.QtWidgets import (QDialog,QStackedWidget,QGraphicsView,QGraphicsSce
 from . import media,style
 from .style import layout,panel,button,label,icon
 from .inspector import Inspector,RecycleDialog
-from .library import normalized
-from .recycle import inspect_removal,execute_removal,local_pairs
+from .recycle import inspect_removal,execute_removal,default_targets
 from .previews import PhotoLoader
 from .timeline import cache_name
 
@@ -281,11 +280,11 @@ class Viewer(QDialog):
         f=item.main
         if not f.available or f.kind=="extra":
             return
-        if item.kind=="live":
-            pair=local_pairs(item).get(normalized(Path(f.path).parent))
-            targets=pair or [f]
-        else:
-            targets=[f]
+        try:
+            targets=default_targets(item)
+        except ValueError as exc:
+            QMessageBox.information(self,"请选择具体位置",str(exc))
+            return
         self.remove_files(targets)
 
     def remove_files(self,targets):

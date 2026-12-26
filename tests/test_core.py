@@ -366,7 +366,7 @@ class TestLibrary(unittest.TestCase):
         still(p_dup,index=2)
         p_dup2=self.dst/"dup.jpg"
         p_dup2.write_bytes(p_dup.read_bytes())
-        self.cat.add_source(self.dst)
+        s_dst=self.cat.add_source(self.dst)
         p_last=self.src/"last.jpg"
         still(p_last,index=3)
         self.scan()
@@ -407,7 +407,7 @@ class TestLibrary(unittest.TestCase):
             (trash/m.name).rename(m)
         with self.cat.db() as db:
             db.execute("UPDATE files SET trashed=0,available=1,missing=0 WHERE source IN (?,?)",
-                       (self.sid,next(s["id"] for s in self.cat.sources() if s["root"]==str(self.dst))))
+                       (self.sid,s_dst))
         remaining_items=[it for it in self.cat.all_items() if it.available]
         batch2=inspect_batch_removal(self.cat,remaining_items)
         all_moved=[]

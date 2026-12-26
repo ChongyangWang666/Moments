@@ -1,3 +1,4 @@
+from collections import Counter
 from pathlib import Path
 import json
 import os
@@ -9,7 +10,7 @@ from PySide6.QtWidgets import (QMainWindow,QWidget,QScrollArea,QStackedWidget,QA
 from . import VERSION,geocoder,smb,style
 from .style import layout,panel,button,label,line,BrandMark,icon,WelcomeArt,FilterBox
 from .timeline import Timeline
-from .dialogs import (Task,SourceDialog,TimeDialog,ArchiveDialog,progress,confirm,warn,reveal)
+from .dialogs import (Task,SourceDialog,TimeDialog,ArchiveDialog,progress,confirm,warn,reveal,run_check)
 from .icloud_dialog import ICloudDialog
 from .inspector import BatchRecycleDialog,RecycleDialog
 from . import recycle
@@ -32,6 +33,9 @@ class Window(QMainWindow):
         self.job=None
         self.loading=None
         self.items=[]
+        self.scope_id=0
+        self.scope_base=None
+        self.scope_items=[]
         self.sources=[]
         self.labels=[]
         self.tab="all"
@@ -270,12 +274,16 @@ class Window(QMainWindow):
         prev=self.source_filter.currentData()
         self.source_filter.clear()
         self.source_filter.addItem("全部来源",0)
-        for s in self.sources:
-            p=Path(s["root"])
-            name=(p.name or str(p))[:10]+(" · 归档" if s["archive"] else "")+(" · 离线" if s["status"]=="离线" else "")
+        names=[(Path(s["root"]).name or s["root"])[:10] for s in self.sources]
+        counts=Counter(n.casefold() for n in names)
+        for s,name in zip(self.sources,names):
+            if counts[name.casefold()]>1:
+                name=f'#{s["id"]} {name}'
+            name+=(" · 归档" if s["archive"] else "")+(" · 离线" if s["status"]=="离线" else "")
             self.source_filter.addItem(name,s["id"])
             self.source_filter.setItemData(self.source_filter.count()-1,s["root"],Qt.ToolTipRole)
         self.source_filter.setCurrentIndex(max(0,self.source_filter.findData(prev)))
+        self.source_filter.view().setMinimumWidth(max(138,min(368,self.source_filter.view().sizeHintForColumn(0)+32)))
 
     def rebuild_labels(self):
         for key in list(self.nav):
@@ -376,10 +384,19 @@ class Window(QMainWindow):
         sid=self.source_filter.currentData()
         state=self.state_filter.currentData()
         issue_kind=self.issue_filter.currentData()
+        changed=self.scope_base is not self.items
+        if sid!=self.scope_id:
+            self.grid.selected.clear()
+        if changed or sid!=self.scope_id:
+            self.scope_id=sid
+            self.scope_base=self.items
+            self.scope_items=([view for it in self.items
+                               if (view:=it.at_source(sid,self.tab=="missing")) is not None]
+                              if sid else self.items)
+        if self.grid.selected:
+            self.grid.selected.intersection_update(it.id for it in self.scope_items if it.missing==(self.tab=="missing"))
         def include(it):
             if (self.tab=="missing")!=it.missing or (it.kind=="extra" and self.tab!="issue"):
-                return False
-            if sid and not any(f.source==sid and (self.tab=="missing" or not f.missing) for f in it.files):
                 return False
             if self.tab not in ("missing","issue") and state=="online" and not it.available:
                 return False
@@ -403,10 +420,10 @@ class Window(QMainWindow):
                     term in f.path.casefold()
                     or term in f.model.casefold()
                     or (f.gps and term in geocoder.lookup(f.gps).casefold())
-                    for f in it.files)
+                    for f in it.files if not sid or f.source==sid)
             return True
         by_import=self.sort.currentIndex()==2
-        rows=[it for it in self.items if include(it)]
+        rows=[it for it in self.scope_items if include(it)]
         desc=self.sort.currentIndex()!=1
         def order(it):
             t=it.main.imported if by_import else it.stamp
@@ -476,15 +493,16 @@ class Window(QMainWindow):
         outside=len(self.grid.selected.difference(it.id for it in self.grid.data))
         self.selection.setText(f"已选 {len(items):,} 项"+(f"（含其他视图 {outside}）" if outside else ""))
         self.fav_btn.setText("取消收藏" if all(it.favorite for it in items) else "收藏")
-        self.pair_button.setVisible((len(items)==1 and (items[0].kind=="live" or items[0].candidate)) or
-                                    (len(items)==2 and {it.kind for it in items}=={"photo","video"}))
+        can_pair=(len(items)==1 and (items[0].kind=="live" or items[0].candidate)) or (
+            len(items)==2 and {it.kind for it in items}=={"photo","video"})
+        self.pair_button.setVisible(bool(can_pair) and not any(it.partial_view for it in items))
         self.pair_button.setText("拆分实况" if items and items[0].kind=="live" else "配成实况")
         deletable=any(it.main.available and it.kind!="extra" for it in items)
         self.del_btn.setEnabled(deletable)
         self.del_btn.setToolTip("移入系统回收站 · Delete" if deletable else "所选项目均为离线或暂不可回收")
 
     def chosen(self):
-        return [it for it in self.items if it.id in self.grid.selected]
+        return [it for it in self.scope_items if it.id in self.grid.selected]
 
     def busy(self):
         if self.job or self.loading:
@@ -606,7 +624,6 @@ class Window(QMainWindow):
             warn(self,task.error)
         else:
             self.items=task.result
-            self.grid.selected.intersection_update(it.id for it in self.items if it.missing==(self.tab=="missing"))
             self.filter(False)
         if self.need_refresh:
             self.need_refresh=False
@@ -693,13 +710,15 @@ class Window(QMainWindow):
         items=self.chosen()
         if not items or self.busy():
             return
+        if any(it.partial_view for it in items):
+            return warn(self,"这张实况照片的组件分布在不同来源，请清除来源筛选后管理配对。")
         a=items[0]
         if reset or ignore:
             self.catalog.pair(a,reset=reset)
         elif len(items)==1 and a.kind=="live":
             self.catalog.pair(a)
         else:
-            b=items[1] if len(items)>1 else next((it for it in self.items if it.id==a.candidate),None)
+            b=items[1] if len(items)>1 else next((it for it in self.scope_items if any(f.id==a.candidate for f in it.files)),None)
             if not b or {a.kind,b.kind}!={"photo","video"}:
                 return
             if not confirm(self,"手动配对",f"将以下两个文件作为一张实况照片显示和归档吗？\n\n{a.main.path}\n{b.main.path}","配对"):
@@ -755,10 +774,10 @@ class Window(QMainWindow):
         if not items:
             return
         outside=len(self.grid.selected.difference(it.id for it in self.grid.data))
-        try:
-            batch=recycle.inspect_batch_removal(self.catalog,items,outside=outside)
-        except (ValueError,OSError) as exc:
-            return warn(self,exc)
+        ok,batch=run_check(self,"核对回收范围",lambda ctl:recycle.inspect_batch_removal(
+            self.catalog,items,outside=outside,control=ctl))
+        if not ok:
+            return
         if len(batch.requests)==1 and not batch.skipped and not batch.outside:
             dlg=RecycleDialog(self,batch.requests[0])
         else:

@@ -132,6 +132,7 @@ class Item:
     extras: list[File] = field(default_factory=list)
     warning: str = ""
     candidate: int = 0
+    scope: int = 0
 
     @property
     def main(self):
@@ -148,6 +149,25 @@ class Item:
     @property
     def kind(self):
         return "live" if len(self.parts) == 2 else self.main.kind
+
+    def at_source(self, sid, missing=False):
+        """Choose components from just one source, keeping other copies for safety counts."""
+        if not sid:
+            return self
+        local = [f for f in self.files if f.source == sid and (missing or not f.missing)]
+        if not local:
+            return None
+        parts = []
+        warning = self.warning
+        for part in self.parts:
+            matches = [f for f in local if f.kind == part.kind]
+            if matches:
+                parts.append(max(matches, key=lambda f: f.available))
+            else:
+                warning = "缺静图" if part.kind == "photo" else "缺动态片段"
+        chosen = {p.id for p in parts}
+        return Item(parts, [f for f in self.files if f.id not in chosen],
+                    [f for f in self.extras if f.source == sid], warning, self.candidate, sid)
 
     @property
     def stamp(self):
@@ -168,11 +188,22 @@ class Item:
 
     @property
     def missing(self):
-        return all(f.missing for f in self.files)
+        return bool(self.main.missing) and all(f.missing for f in self.files)
 
     @property
     def duplicates(self):
-        return sum(1 for f in self.copies if not f.missing)
+        return sum(1 for f in self.copies if not f.missing and any(f.kind==p.kind for p in self.parts))
+
+    @property
+    def partial_view(self):
+        return bool(self.scope and self.kind!="live" and any(f.kind!=self.kind for f in self.copies))
+
+    @property
+    def copy_badge(self):
+        if not self.duplicates:
+            return ""
+        return "/".join(str(sum(1 for f in self.files if f.kind==part.kind and not f.missing))
+                        for part in self.parts)
 
     @property
     def issue(self):

@@ -96,17 +96,19 @@ class Inspector(QScrollArea):
         row.addWidget(v,1)
         self.col.addLayout(row)
 
-    def location(self,f):
+    def location(self,f,scoped_out=False):
         card,box=panel("place",True,3,(10,7,6,8))
         row=layout(space=2)
         row.addWidget(Elided(Path(f.path).name),1)
+        if scoped_out:
+            row.addWidget(label("其他来源","sub"))
         if f.source in self.archives:
             row.addWidget(label("归档","state"))
         if f.available:
             open_btn=button("",lambda:reveal(Path(f.path).parent),role="mini",tip="打开所在目录\n"+f.path)
             open_btn.setIcon(icon("folder",style.palette()["inspector_folder"]))
             row.addWidget(open_btn)
-            if f.kind!="extra":
+            if f.kind!="extra" and not scoped_out:
                 delete=button("",lambda:self.remove([f]),role="trash",tip="移入回收站\n"+f.path)
                 delete.setIcon(icon("trash","#e5a9a5"))
                 delete.setAccessibleName("删除 "+f.path)
@@ -184,8 +186,10 @@ class Inspector(QScrollArea):
             if item.kind=="live" or kind=="extra":
                 self.col.addWidget(label(title,"datum"))
             for part in parts:
-                self.location(part)
+                self.location(part,item.scope and part.source!=item.scope)
         for pair in local_pairs(item).values():
+            if item.scope and any(f.source!=item.scope for f in pair):
+                continue
             row=layout()
             row.addWidget(Elided(str(Path(pair[0].path).parent),"sub"),1)
             b=button("删除此组",lambda pair=pair:self.remove(pair),role="groupTrash",
@@ -219,6 +223,16 @@ def _recycle_dialog_css():
     """
 
 
+def _removal_title(requests,default):
+    roots={r.scope_root for r in requests}
+    if len(roots)!=1 or not next(iter(roots)):
+        return label(default,"caption")
+    root=Path(roots.pop())
+    title=label(f"从「{root.name or root}」移入回收站？","caption",True)
+    title.setToolTip(str(root))
+    return title
+
+
 class RecycleDialog(QDialog):
     def __init__(self,parent,request):
         super().__init__(parent)
@@ -226,7 +240,7 @@ class RecycleDialog(QDialog):
         self.setFixedWidth(510)
         self.setStyleSheet(_recycle_dialog_css())
         col=layout(self,True,14,(22,22,22,22))
-        col.addWidget(label("确认移入回收站？","caption"))
+        col.addWidget(_removal_title([request],"确认移入回收站？"))
         col.addWidget(label(request.prompt,"danger" if request.last else "",True))
         for f in request.targets:
             name=QTextEdit()
@@ -259,7 +273,7 @@ class BatchRecycleDialog(QDialog):
         self.setFixedWidth(580)
         self.setStyleSheet(_recycle_dialog_css())
         col=layout(self,True,12,(22,22,22,22))
-        col.addWidget(label("确认批量移入回收站？","caption"))
+        col.addWidget(_removal_title(batch.requests,"确认批量移入回收站？"))
         col.addWidget(label(batch.prompt,"danger" if batch.last_count else "",True))
         paths=[f.path for f in batch.files]
         box=QTextEdit()
