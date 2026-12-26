@@ -109,6 +109,7 @@ class TestA05FilteredCursor(unittest.TestCase):
             ac._reload_targets(select_path=str(dst_x))
             ac.source_box.setCurrentIndex(ac.source_box.findData(sid))
             ac._on_source_changed()
+            self._wait(lambda: not ac.snapshot_loading)
             ac.since_btn.setChecked(True)
             ac._toggle_since_last()
             ac._set_status_filter(astat.STATUS_VERIFIED)

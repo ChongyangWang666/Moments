@@ -61,6 +61,9 @@ class TestA01SourceScope(unittest.TestCase):
             b_idx = ac.source_box.findData(sid_b)
             ac.source_box.setCurrentIndex(b_idx)
             ac._on_source_changed()
+            self.assertEqual(len(ac.status_model.rows), 0)  # Immediately cleared while loading async!
+            self.assertFalse(ac.preview_btn.isEnabled())
+            self._wait(lambda: not ac.snapshot_loading)
             self.assertEqual(len(ac.status_model.rows), 1)
             self.assertEqual(Path(ac.status_model.rows[0]["item"].main.path).name, "B_only.JPG")
             self.assertEqual(ac.status_model.rows[0]["status"], astat.STATUS_REVIEW)

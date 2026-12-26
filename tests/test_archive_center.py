@@ -146,6 +146,7 @@ class TestArchiveCenter(unittest.TestCase):
             self.assertEqual(win.grid.selected, {items[0].id})
             # Check status pill shows clear preview button naming.
             win.navigate("archive_center")
+            self._wait(lambda: not ac.snapshot_loading)
             ac.status_model.checked.clear()
             ac._set_status_filter("")
             self.assertEqual(ac.preview_btn.text(), "预览全部")

@@ -658,12 +658,21 @@ def _receipts_for_target(catalog: Catalog, target_root: str) -> dict[int, list[d
     return by_file
 
 
-def _ordinary_copy(f: File, candidates: list[File], ord_ids: set[int], target_root: str = "") -> File:
+def _ordinary_copy(f: File, candidates: list[File], ord_ids: set[int], target_root: str = "", target_prefix: str = "") -> File:
+    if len(candidates) == 1 and candidates[0].kind == f.kind and candidates[0].source in ord_ids and not candidates[0].missing:
+        c = candidates[0]
+        if (not target_prefix or not os.path.normcase(c.path).startswith(target_prefix)) and (
+            not target_root or target_prefix or not within(c.path, target_root)
+        ):
+            if f.kind != "extra" or os.path.splitext(c.path)[1].lower() == os.path.splitext(f.path)[1].lower():
+                if not f.sha or not c.sha or c.sha == f.sha:
+                    return c
     pool = [
         x for x in candidates
         if x.kind == f.kind and x.source in ord_ids and not x.missing
-        and (not target_root or not within(x.path, target_root))
-        and (f.kind != "extra" or Path(x.path).suffix.lower() == Path(f.path).suffix.lower())
+        and (not target_prefix or not os.path.normcase(x.path).startswith(target_prefix))
+        and (not target_root or bool(target_prefix) or not within(x.path, target_root))
+        and (f.kind != "extra" or os.path.splitext(x.path)[1].lower() == os.path.splitext(f.path)[1].lower())
         and (not f.sha or not x.sha or x.sha == f.sha)
     ]
     if not pool:
@@ -671,14 +680,19 @@ def _ordinary_copy(f: File, candidates: list[File], ord_ids: set[int], target_ro
     return max(pool, key=lambda x: (x.available, -x.missing, -x.id))
 
 
-def _dedupe_extras(item: Item, ord_ids: set[int] | None = None, target_root: str = "") -> list[File]:
+def _dedupe_extras(item: Item, ord_ids: set[int] | None = None, target_root: str = "", target_prefix: str = "") -> list[File]:
+    if not item.extras:
+        return []
     seen = {}
     for ex in item.extras:
         if ord_ids is not None and ex.source not in ord_ids:
             continue
-        if target_root and within(ex.path, target_root):
+        if target_prefix:
+            if os.path.normcase(ex.path).startswith(target_prefix):
+                continue
+        elif target_root and within(ex.path, target_root):
             continue
-        key = (Path(ex.path).suffix.lower(), ex.sha or ex.id)
+        key = (os.path.splitext(ex.path)[1].lower(), ex.sha or ex.id)
         cur = seen.get(key)
         if cur is None or (ex.available and not cur.available):
             seen[key] = ex
@@ -1190,25 +1204,29 @@ def verify_target(
 
 
 def _snapshot_matches_item(
-    item: Item, allowed_ids: set[int], sr: dict, target_root: str = ""
+    item: Item, allowed_ids: set[int], sr: dict, target_root: str = "",
+    ev: dict | None = None, target_prefix: str = "",
 ) -> tuple[bool, str]:
     """Ensure a persisted snapshot still matches the item's full current component set and versions."""
     if sr.get("status") == STATUS_REVIEW:
         return True, ""
     if item.warning in ("配对待确认", "实况标识冲突"):
         return False, item.warning
-    try:
-        ev = json.loads(sr.get("evidence_json") or "{}")
-    except ValueError:
-        return False, "快照证据损坏，请重新核对"
+    if ev is None:
+        try:
+            ev = json.loads(sr.get("evidence_json") or "{}")
+        except ValueError:
+            return False, "快照证据损坏，请重新核对"
     ev_comps = ev.get("components")
     if not ev_comps:
         return False, "快照缺少完整组件证据，请重新核对"
     if ev.get("item_kind") and ev["item_kind"] != item.kind:
         return False, "项目类型或配对已变化，请重新核对"
-    extras = _dedupe_extras(item, allowed_ids, target_root)
-    ord_parts = [_ordinary_copy(p, item.files, allowed_ids, target_root) for p in item.parts]
+    extras = _dedupe_extras(item, allowed_ids, target_root, target_prefix)
+    ord_parts = [_ordinary_copy(p, item.files, allowed_ids, target_root, target_prefix) for p in item.parts]
     req_files = list(ord_parts) + extras
+    if len(req_files) != len(ev_comps):
+        return False, "项目组件已变化，请重新核对"
     ev_sig = sorted(
         (
             str(c.get("role", "")),
@@ -1221,7 +1239,7 @@ def _snapshot_matches_item(
     )
     cur_sig = sorted((f.kind, f.id, f.size, f.modified, f.ident) for f in req_files)
     if cur_sig != ev_sig:
-        if len(req_files) != len(ev_comps) or sorted(f.kind for f in req_files) != sorted(str(c.get("role", "")) for c in ev_comps):
+        if sorted(f.kind for f in req_files) != sorted(str(c.get("role", "")) for c in ev_comps):
             return False, "项目组件已变化，请重新核对"
         return False, "组件或主副本版本已变化，请重新核对"
     ev_sha_by_fid = {int(c.get("file_id", 0) or 0): str(c.get("sha", "") or "") for c in ev_comps}
@@ -1233,7 +1251,7 @@ def _snapshot_matches_item(
 
 
 def load_snapshot(catalog: Catalog, target_path_or_id, *, source_id: int = 0,
-                  items: list[Item] | None = None) -> dict:
+                  items: list[Item] | None = None, include_evidence: bool = True) -> dict:
     """Load persisted target status snapshot without touching source or target disks."""
     target = get_target(catalog, target_path_or_id)
     if not target:
@@ -1246,47 +1264,76 @@ def load_snapshot(catalog: Catalog, target_path_or_id, *, source_id: int = 0,
     scoped = scope_items(catalog, items, source_id=source_id)
     ord_ids = ordinary_source_ids(catalog)
     allowed_ids = ({source_id} & ord_ids) if source_id else ord_ids
+    troot = target["root"]
+    troot_prefix = normalized(troot).rstrip("\\/") + os.sep if troot else ""
     with catalog.db() as db:
-        snap_rows = {
-            r["item_key"]: dict(r)
-            for r in db.execute(
-                "SELECT * FROM archive_target_status WHERE target_id=? AND source_scope=?",
-                (target["id"], scope),
-            )
-        }
+        snap_rows = {}
+        snap_by_fid = {}
+        for r in db.execute(
+            "SELECT item_key, main_file_id, status, reason, evidence_json, target_paths_json, checked_at "
+            "FROM archive_target_status WHERE target_id=? AND source_scope=?",
+            (target["id"], scope),
+        ):
+            sr = dict(r)
+            snap_rows[sr["item_key"]] = sr
+            if sr["main_file_id"]:
+                snap_by_fid[sr["main_file_id"]] = sr
         orphans = [
             dict(r) for r in db.execute(
                 "SELECT path, kind, size, sha, checked_at FROM archive_target_orphans WHERE target_id=? ORDER BY path",
                 (target["id"],),
             )
         ]
-    # Also allow fallback matching by file_id strictly within allowed_ids.
-    snap_by_fid = {}
-    for sr in snap_rows.values():
-        if sr["main_file_id"]:
-            snap_by_fid[sr["main_file_id"]] = sr
-        try:
-            ev = json.loads(sr["evidence_json"] or "{}")
-            for fid in ev.get("file_ids", []):
-                snap_by_fid.setdefault(fid, sr)
-        except ValueError:
-            pass
+
+    # Lazily index secondary file_ids only if any item misses exact item_key and main_file_id lookup.
+    ev_by_ik: dict[str, dict] = {}
+    fid_expanded = False
+
+    def _expand_fids():
+        nonlocal fid_expanded
+        if fid_expanded:
+            return
+        fid_expanded = True
+        for sr_ik, sr_v in snap_rows.items():
+            raw_ev = sr_v["evidence_json"] or ""
+            if not raw_ev or raw_ev == "{}":
+                continue
+            try:
+                ev_obj = json.loads(raw_ev)
+            except ValueError:
+                continue
+            ev_by_ik[sr_ik] = ev_obj
+            for fid in ev_obj.get("file_ids", []):
+                snap_by_fid.setdefault(fid, sr_v)
 
     rows = []
     for it in scoped:
         ik = item_key(it)
-        in_scope_files = [f for f in it.files if f.source in allowed_ids] or list(it.parts)
-        sr = snap_rows.get(ik) or next((snap_by_fid[f.id] for f in in_scope_files if f.id in snap_by_fid), None)
+        sr = snap_rows.get(ik)
+        if sr is None:
+            in_scope_files = [f for f in it.files if f.source in allowed_ids] or list(it.parts)
+            sr = next((snap_by_fid[f.id] for f in in_scope_files if f.id in snap_by_fid), None)
+            if sr is None and snap_rows and not fid_expanded:
+                _expand_fids()
+                sr = next((snap_by_fid[f.id] for f in in_scope_files if f.id in snap_by_fid), None)
         if sr:
-            try:
-                tpaths = json.loads(sr["target_paths_json"] or "[]")
-            except ValueError:
+            raw_tp = sr["target_paths_json"] or "[]"
+            if raw_tp == "[]":
                 tpaths = []
-            try:
-                ev = json.loads(sr["evidence_json"] or "{}")
-            except ValueError:
-                ev = {}
-            matched_ok, mismatch_reason = _snapshot_matches_item(it, allowed_ids, sr, target["root"])
+            else:
+                try:
+                    tpaths = json.loads(raw_tp)
+                except ValueError:
+                    tpaths = []
+            sr_ik = sr["item_key"]
+            ev = ev_by_ik.get(sr_ik)
+            if ev is None:
+                raw_ev = sr["evidence_json"] or "{}"
+                try:
+                    ev = json.loads(raw_ev) if raw_ev != "{}" else {}
+                except ValueError:
+                    ev = {}
+            matched_ok, mismatch_reason = _snapshot_matches_item(it, allowed_ids, sr, troot, ev=ev, target_prefix=troot_prefix)
             row_status = sr["status"] if matched_ok else STATUS_REVIEW
             row_reason = sr["reason"] if matched_ok else mismatch_reason
             rows.append(dict(
@@ -1299,7 +1346,7 @@ def load_snapshot(catalog: Catalog, target_path_or_id, *, source_id: int = 0,
                 checked_at=sr["checked_at"],
                 is_snapshot=True,
                 import_seq=item_import_seq(it, allowed_ids),
-                evidence=ev,
+                evidence=ev if include_evidence else {},
             ))
         else:
             rows.append(dict(

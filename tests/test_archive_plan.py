@@ -90,7 +90,8 @@ class TestArchivePlan(unittest.TestCase):
         # Before baseline: since_last guides to 预览全部.
         no_base = archive.prepare_for_mode(self.cat, dst_a, self.ctl, mode=archive.MODE_SINCE_LAST)
         self.assertFalse(no_base.has_baseline)
-        self.assertEqual(no_base.empty_message, "尚未完成首次全范围归档")
+        self.assertTrue(no_base.empty_message.startswith("尚未完成首次全范围归档"))
+        self.assertIn("src", no_base.empty_message)
 
         # Complete full archive allowing partial? No: old_live lacks MOV, so add MOV later;
         # first complete baseline with a clean dated source.
@@ -154,7 +155,7 @@ class TestArchivePlan(unittest.TestCase):
         late_dest_dir = dst_a / "2021" / "07"
         late_dest_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(clean_src / "late_live.JPG", late_dest_dir / "late_live.JPG")
-        astat.advance_cursors(cat2, astat.ensure_target(cat2, dst_a)["id"], [sid], astat.current_max_import_seq(cat2))
+        astat.advance_cursors(cat2, astat.ensure_target(cat2, dst_a)["id"], [sid], astat.current_max_import_seq(cat2), batch_id=res_inc2["batch_id"])
         clip(clean_src / "late_live.MOV", live_late_cid, index=7, seconds=1)
         cat2.scan(self.ctl)
         astat.verify_target(cat2, dst_a, self.ctl, source_id=sid)

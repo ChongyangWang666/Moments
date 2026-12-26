@@ -63,12 +63,14 @@ class TestA07CheckSwitch(unittest.TestCase):
         self.assertGreaterEqual(idx, 0)
         self.ac.target_box.setCurrentIndex(idx)
         self.ac._on_target_combo()
+        self.assertTrue(_pump(self.app, lambda: not self.ac.snapshot_loading))
 
     def _select_source(self, sid: int):
         idx = self.ac.source_box.findData(sid)
         self.assertGreaterEqual(idx, 0)
         self.ac.source_box.setCurrentIndex(idx)
         self.ac._on_source_changed()
+        self.assertTrue(_pump(self.app, lambda: not self.ac.snapshot_loading))
 
     def test_switch_x_to_y_and_x_to_y_to_x_blocks_stale_ui_and_db(self):
         x1_entered = threading.Event()

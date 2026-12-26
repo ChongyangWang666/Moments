@@ -1087,5 +1087,6 @@ class Window(QMainWindow):
             event.ignore()
             QTimer.singleShot(400,self.close)
             return
+        self.archive_center.shutdown()
         self.grid.close_pool()
         event.accept()

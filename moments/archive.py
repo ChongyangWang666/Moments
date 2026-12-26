@@ -378,6 +378,9 @@ def prepare(
         files, entry.reason = _files(item, partial)
         if entry.reason:
             continue
+        if all(within(f.path, root) for f in files) and not source_ids and not item.scope:
+            entry.reason = "已位于归档目录"
+            continue
         files = [archive_status._ordinary_copy(f, item.files + item.extras, item_allowed, str(root)) for f in files]
         if any(f.source not in item_allowed for f in files):
             entry.reason = "所选来源中缺少可用原文件"
