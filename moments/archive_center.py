@@ -5,16 +5,69 @@ from pathlib import Path
 import threading
 
 from PySide6.QtCore import Qt, QAbstractTableModel, QModelIndex, QSize, QTimer, Signal
-from PySide6.QtGui import QColor, QIcon, QPixmap
+from PySide6.QtGui import QColor, QGuiApplication, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QFileDialog, QHeaderView, QLineEdit, QProgressBar,
-    QSizePolicy, QSplitter, QTabWidget, QTableView, QWidget,
+    QAbstractItemView, QFileDialog, QHeaderView, QLineEdit, QMenu, QMessageBox,
+    QProgressBar, QSizePolicy, QSplitter, QStyledItemDelegate, QTabWidget, QTableView, QWidget,
 )
 
 from . import archive, archive_history as ahist, archive_status as astat, media, style
 from .dialogs import ArchiveDialog, Task, progress, reveal, warn
 from .style import FilterBox, button, icon, label, layout, panel
 from .timeline import cache_name
+
+
+def format_elided_path(path: str, metrics, max_width: int) -> str:
+    """Middle-elide a path while preserving drive/root anchor and trailing filename."""
+    text = str(path or "")
+    if not text or text == "—" or max_width <= 0:
+        return text
+    if metrics.horizontalAdvance(text) <= max_width:
+        return text
+    # Split anchor + tail filename so we never reduce the display to just "C:…".
+    sep = "\\" if "\\" in text else "/"
+    idx = max(text.rfind("\\"), text.rfind("/"))
+    if idx <= 0:
+        return metrics.elidedText(text, Qt.ElideMiddle, max_width)
+    name = text[idx + 1:]
+    head = text[:3] if len(text) >= 3 and text[1] == ":" and text[2] in ("\\", "/") else (text[:2] if len(text) >= 2 and text[1] == ":" else sep)
+    suffix = f"…{sep}{name}"
+    candidate = f"{head}{suffix}"
+    if metrics.horizontalAdvance(candidate) <= max_width:
+        # Fit as much parent directory context as space allows before inserting ellipsis.
+        prefix_pool = text[len(head):idx]
+        if prefix_pool:
+            best = candidate
+            parts = [p for p in prefix_pool.replace("/", "\\").split("\\") if p]
+            tail_parts = []
+            for p in reversed(parts):
+                trial_tail = sep.join([p, *tail_parts]) if tail_parts else p
+                trial = f"{head}…{sep}{trial_tail}{sep}{name}"
+                if metrics.horizontalAdvance(trial) <= max_width:
+                    best = trial
+                    tail_parts.insert(0, p)
+                else:
+                    break
+            return best
+        return candidate
+    # Even anchor + filename overflows: preserve anchor prefix and as much of filename as fits.
+    lead = f"{head}…{sep}"
+    rem = max_width - metrics.horizontalAdvance(lead)
+    if rem >= metrics.horizontalAdvance("A…Z"):
+        return lead + metrics.elidedText(name, Qt.ElideMiddle, rem)
+    return metrics.elidedText(name, Qt.ElideMiddle, max_width)
+
+
+class PathElideDelegate(QStyledItemDelegate):
+    """Paints raw full-path model strings with drive + filename middle elision."""
+
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        raw = str(index.data(Qt.DisplayRole) or "")
+        if raw and (":\\" in raw or ":/" in raw or raw.startswith("\\\\") or raw.startswith("/")):
+            avail = max(40, option.rect.width() - 12)
+            option.text = format_elided_path(raw, option.fontMetrics, avail)
+            option.textElideMode = Qt.ElideNone
 
 
 def _status_icon(status: str) -> QIcon:
@@ -448,6 +501,10 @@ class ArchiveCenter(QWidget):
         self.status_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.status_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.status_table.setTextElideMode(Qt.ElideMiddle)
+        self.status_table.setItemDelegateForColumn(2, PathElideDelegate(self.status_table))
+        self.status_table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.status_table.customContextMenuRequested.connect(self._status_context_menu)
+        QShortcut(QKeySequence.Copy, self.status_table, activated=self._copy_status_selected_path, context=Qt.WidgetWithChildrenShortcut)
         hdr = self.status_table.horizontalHeader()
         hdr.setSectionResizeMode(0, QHeaderView.Interactive)
         self.status_table.setColumnWidth(0, 260)
@@ -555,14 +612,40 @@ class ArchiveCenter(QWidget):
         self.detail_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.detail_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.detail_table.setTextElideMode(Qt.ElideMiddle)
+        self.detail_table.setItemDelegateForColumn(1, PathElideDelegate(self.detail_table))
+        self.detail_table.setItemDelegateForColumn(2, PathElideDelegate(self.detail_table))
+        self.detail_table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.detail_table.customContextMenuRequested.connect(self._detail_context_menu)
+        QShortcut(QKeySequence.Copy, self.detail_table, activated=self._copy_detail_selected_path, context=Qt.WidgetWithChildrenShortcut)
         dhdr = self.detail_table.horizontalHeader()
-        self.detail_table.setColumnWidth(0, 62)
+        dhdr.setMinimumSectionSize(52)
+        self.detail_table.setColumnWidth(0, 56)
         dhdr.setSectionResizeMode(1, QHeaderView.Stretch)
         dhdr.setSectionResizeMode(2, QHeaderView.Stretch)
-        self.detail_table.setColumnWidth(3, 82)
-        self.detail_table.setColumnWidth(4, 150)
+        self.detail_table.setColumnWidth(3, 74)
+        self.detail_table.setColumnWidth(4, 136)
         dhdr.setSectionResizeMode(5, QHeaderView.Stretch)
+        self.detail_table.selectionModel().currentRowChanged.connect(self._on_detail_selected)
         dcol.addWidget(self.detail_table, 1)
+
+        path_bar, pcol = panel("settingsCard", True, 3, (8, 5, 8, 5))
+        src_p_row = layout(space=6)
+        self.detail_src_full = label("源路径：选择一条明细可查看或复制完整路径", "tiny", True)
+        self.detail_src_full.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.btn_copy_src_path = button("复制源路径", lambda: self._copy_detail_row_path("source_path"), role="flat")
+        self.btn_copy_src_path.setEnabled(False)
+        src_p_row.addWidget(self.detail_src_full, 1)
+        src_p_row.addWidget(self.btn_copy_src_path)
+        pcol.addLayout(src_p_row)
+        dst_p_row = layout(space=6)
+        self.detail_dst_full = label("目标路径：—", "tiny", True)
+        self.detail_dst_full.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.btn_copy_dst_path = button("复制目标路径", lambda: self._copy_detail_row_path("dest_path"), role="flat")
+        self.btn_copy_dst_path.setEnabled(False)
+        dst_p_row.addWidget(self.detail_dst_full, 1)
+        dst_p_row.addWidget(self.btn_copy_dst_path)
+        pcol.addLayout(dst_p_row)
+        dcol.addWidget(path_bar)
         splitter.addWidget(detail_wrap)
         splitter.setStretchFactor(0, 2)
         splitter.setStretchFactor(1, 3)
@@ -898,7 +981,7 @@ class ArchiveCenter(QWidget):
         self.since_last_active = self.since_btn.isChecked()
         self._apply_status_filters(clear_checked=True)
 
-    def _filtered_rows(self) -> tuple[list[dict], bool, int]:
+    def _scoped_rows(self) -> tuple[list[dict], bool, int]:
         rows = list(self.snapshot.get("rows", []))
         has_baseline = True
         cursor_seq = 0
@@ -910,8 +993,6 @@ class ArchiveCenter(QWidget):
                 return [], False, 0
             cursor_seq = min(per_src.values()) if per_src else 0
             rows = [r for r in rows if astat.item_is_new_for_cursors(r["item"], per_src)]
-        if self.status_filter:
-            rows = [r for r in rows if r["status"] == self.status_filter]
         ex_want = self.exec_filter.currentData()
         if ex_want:
             rows = [r for r in rows if (self.exec_map.get(r["item_key"], {}).get("result") == ex_want)]
@@ -925,8 +1006,19 @@ class ArchiveCenter(QWidget):
             ]
         return rows, has_baseline, cursor_seq
 
+    def _filtered_rows(self) -> tuple[list[dict], bool, int]:
+        rows, has_baseline, cursor_seq = self._scoped_rows()
+        if not has_baseline:
+            return [], False, 0
+        if self.status_filter:
+            rows = [r for r in rows if r["status"] == self.status_filter]
+        return rows, has_baseline, cursor_seq
+
     def _apply_status_filters(self, *, clear_checked: bool):
-        rows, has_baseline, _ = self._filtered_rows()
+        scoped, has_baseline, _ = self._scoped_rows()
+        counts = astat._counts_from_rows(scoped) if has_baseline else astat._counts_from_rows([])
+        self._set_count_labels(calculating=False, counts=counts)
+        rows = [r for r in scoped if r["status"] == self.status_filter] if (has_baseline and self.status_filter) else scoped
         self.status_model.set_rows(rows, self.exec_map, clear_checked=clear_checked)
         self._update_banner(has_baseline=has_baseline, visible_count=len(rows))
         self._update_bottom_bar(has_baseline=has_baseline)
@@ -1301,6 +1393,92 @@ class ArchiveCenter(QWidget):
                 error=it["reason"],
             ))
         self.detail_model.set_rows(display_rows)
+        if display_rows:
+            self.detail_table.selectRow(0)
+            self._update_detail_path_bar(display_rows[0])
+        else:
+            self._update_detail_path_bar(None)
+
+    def _on_detail_selected(self, current: QModelIndex, _prev: QModelIndex):
+        if current.isValid() and 0 <= current.row() < len(self.detail_model.rows):
+            self._update_detail_path_bar(self.detail_model.rows[current.row()])
+        else:
+            self._update_detail_path_bar(None)
+
+    def _update_detail_path_bar(self, row: dict | None):
+        if not row:
+            self.detail_src_full.setText("源路径：选择一条明细可查看或复制完整路径")
+            self.detail_dst_full.setText("目标路径：—")
+            self.btn_copy_src_path.setEnabled(False)
+            self.btn_copy_dst_path.setEnabled(False)
+            return
+        src = str(row.get("source_path") or "")
+        dst = str(row.get("dest_path") or "")
+        self.detail_src_full.setText(f"源路径：{src or '—'}")
+        self.detail_dst_full.setText(f"目标路径：{dst or '—'}")
+        self.btn_copy_src_path.setEnabled(bool(src))
+        self.btn_copy_dst_path.setEnabled(bool(dst))
+
+    def _copy_text(self, text: str):
+        if text:
+            QGuiApplication.clipboard().setText(text)
+
+    def _copy_detail_row_path(self, field: str):
+        idx = self.detail_table.currentIndex()
+        if idx.isValid() and 0 <= idx.row() < len(self.detail_model.rows):
+            self._copy_text(str(self.detail_model.rows[idx.row()].get(field) or ""))
+
+    def _copy_detail_selected_path(self):
+        idx = self.detail_table.currentIndex()
+        if not idx.isValid() or not (0 <= idx.row() < len(self.detail_model.rows)):
+            return
+        row = self.detail_model.rows[idx.row()]
+        if idx.column() == 2 and row.get("dest_path"):
+            self._copy_text(row["dest_path"])
+        elif row.get("source_path"):
+            self._copy_text(row["source_path"])
+
+    def _detail_context_menu(self, pos):
+        idx = self.detail_table.indexAt(pos)
+        if not idx.isValid() or not (0 <= idx.row() < len(self.detail_model.rows)):
+            return
+        self.detail_table.selectRow(idx.row())
+        row = self.detail_model.rows[idx.row()]
+        menu = QMenu(self)
+        if row.get("source_path"):
+            menu.addAction("复制完整源路径", lambda: self._copy_text(row["source_path"]))
+        if row.get("dest_path"):
+            menu.addAction("复制完整目标路径", lambda: self._copy_text(row["dest_path"]))
+        menu.addAction("查看完整路径", lambda: QMessageBox.information(
+            self, "完整路径", f"源路径：\n{row.get('source_path') or '—'}\n\n目标路径：\n{row.get('dest_path') or '—'}"
+        ))
+        menu.exec(self.detail_table.viewport().mapToGlobal(pos))
+
+    def _copy_status_selected_path(self):
+        idx = self.status_table.currentIndex()
+        if not idx.isValid() or not (0 <= idx.row() < len(self.status_model.rows)):
+            return
+        row = self.status_model.rows[idx.row()]
+        if idx.column() == 2 and row.get("target_paths"):
+            self._copy_text(row["target_paths"][0])
+        else:
+            self._copy_text(row["item"].main.path)
+
+    def _status_context_menu(self, pos):
+        idx = self.status_table.indexAt(pos)
+        if not idx.isValid() or not (0 <= idx.row() < len(self.status_model.rows)):
+            return
+        row = self.status_model.rows[idx.row()]
+        menu = QMenu(self)
+        src = row["item"].main.path
+        menu.addAction("复制完整源路径", lambda: self._copy_text(src))
+        tpaths = row.get("target_paths") or []
+        if tpaths:
+            menu.addAction("复制完整目标路径", lambda: self._copy_text(tpaths[0]))
+        menu.addAction("查看完整路径", lambda: QMessageBox.information(
+            self, "完整路径", f"源路径：\n{src}\n\n目标路径：\n" + ("\n".join(tpaths) if tpaths else "—")
+        ))
+        menu.exec(self.status_table.viewport().mapToGlobal(pos))
 
     def _current_batch(self) -> dict | None:
         return ahist.get_batch(self.catalog, self.current_batch_id) if self.current_batch_id else None
