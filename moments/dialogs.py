@@ -8,7 +8,7 @@ import traceback
 from PySide6.QtCore import (Qt,QThread,Signal,QDateTime,QAbstractTableModel,QModelIndex,QUrl,QSize)
 from PySide6.QtGui import QDesktopServices,QColor
 from PySide6.QtWidgets import (QDialog,QProgressBar,QFileDialog,QLineEdit,QPushButton,QComboBox,
-    QTableView,QAbstractItemView,QHeaderView,QCheckBox,QMessageBox,QListWidget,QListWidgetItem,
+    QTableView,QTreeWidget,QTreeWidgetItem,QAbstractItemView,QHeaderView,QCheckBox,QMessageBox,QListWidget,QListWidgetItem,
     QDateTimeEdit,QSpinBox,QFormLayout,QLabel,QSizePolicy,QProgressDialog)
 
 from . import media,archive,style
@@ -313,136 +313,196 @@ class ArchiveRows(QAbstractTableModel):
 
 
 class ArchiveDialog(QDialog):
-    def __init__(self,parent,catalog,items,scope,last_path=""):
+    def __init__(
+        self, parent, catalog, items, scope, last_path="",
+        *, mode=archive.MODE_MANUAL, entry_point="library",
+        parent_batch_id="", source_id=0, full_scope=False,
+        allow_group_rename=False, volume_fn=None,
+    ):
         super().__init__(parent)
         self.setWindowTitle("按年月复制归档")
-        self.resize(900,650)
-        self.setMinimumSize(720,540)
-        self.catalog,self.items=catalog,items
-        self.plan=None
-        self.job=None
-        self.result_info=None
-        col=layout(self,True,12,(22,20,22,18))
-        title=layout()
-        title.addWidget(label("按年月归档","title"))
+        self.resize(940, 670)
+        self.setMinimumSize(740, 560)
+        self.catalog, self.items = catalog, list(items)
+        self.mode = mode
+        self.entry_point = entry_point
+        self.parent_batch_id = parent_batch_id
+        self.source_id = source_id
+        self.full_scope = full_scope
+        self.volume_fn = volume_fn
+        self.plan = None
+        self.job = None
+        self.result_info = None
+        self.open_batch_requested = ""
+        col = layout(self, True, 12, (22, 20, 22, 18))
+        title = layout()
+        title.addWidget(label("按年月归档", "title"))
         title.addStretch()
-        title.addWidget(label(f"{scope}  ·  {len(items):,} 项","accent"))
+        mode_tag = archive.MODE_LABELS.get(mode, "")
+        scope_text = f"{scope}" + (f" · {mode_tag}" if mode_tag and mode != archive.MODE_MANUAL else "") + f" · {len(self.items):,} 项"
+        title.addWidget(label(scope_text, "accent"))
         col.addLayout(title)
-        target=layout()
-        self.dest=QLineEdit(last_path)
+        target = layout()
+        self.dest = QLineEdit(last_path)
         self.dest.setReadOnly(True)
         self.dest.setPlaceholderText("归档目录")
         self.dest.setToolTip("选择独立目录，完成后自动加入图库来源")
-        target.addWidget(self.dest,1)
-        self.pick=button("选择位置",self.choose,"folder")
+        target.addWidget(self.dest, 1)
+        self.pick = button("选择位置", self.choose, "folder")
         target.addWidget(self.pick)
         col.addLayout(target)
-        options=layout()
-        self.prefix=QCheckBox("文件名加拍摄时间")
-        self.unknown=QCheckBox("另存到“日期未知”")
-        self.partial=QCheckBox("允许部分归档")
+        options = layout()
+        self.prefix = QCheckBox("文件名加拍摄时间")
+        self.unknown = QCheckBox("另存到“日期未知”")
+        self.partial = QCheckBox("允许部分归档")
         self.partial.setToolTip("实况缺件或配对存疑时，只复制现有部分")
-        self.opts=[self.prefix,self.unknown,self.partial]
+        self.group_rename = QCheckBox("确认整组另存")
+        self.group_rename.setChecked(bool(allow_group_rename))
+        self.group_rename.setToolTip("目标已有匹配静图但所需短片被占用时，按新后缀整组另存，不覆盖旧文件")
+        self.opts = [self.prefix, self.unknown, self.partial, self.group_rename]
         for opt in self.opts:
             options.addWidget(opt)
             opt.toggled.connect(self.invalidate)
         options.addStretch()
         col.addLayout(options)
         self.dest.textChanged.connect(self.invalidate)
-        self.table=QTableView()
-        self.table.setAlternatingRowColors(True)
-        self.table.setShowGrid(False)
-        self.table.verticalHeader().hide()
-        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.setTextElideMode(Qt.ElideMiddle)
-        self.table.verticalHeader().setDefaultSectionSize(32)
-        col.addWidget(self.table,1)
-        self.summary=label("","heading",True)
+        self.tree = QTreeWidget()
+        self.tree.setColumnCount(5)
+        self.tree.setHeaderLabels(["分组 / 操作", "源文件", "目标相对路径", "新增大小", "说明 / 冲突策略"])
+        self.tree.setAlternatingRowColors(True)
+        self.tree.setUniformRowHeights(True)
+        self.tree.setTextElideMode(Qt.ElideMiddle)
+        self.tree.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.tree.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        hdr = self.tree.header()
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(1, QHeaderView.Stretch)
+        hdr.setSectionResizeMode(2, QHeaderView.Stretch)
+        hdr.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(4, QHeaderView.Stretch)
+        col.addWidget(self.tree, 1)
+        self.summary = label("", "heading", True)
         col.addWidget(self.summary)
-        self.details=label("","muted",True)
+        self.details = label("", "muted", True)
         col.addWidget(self.details)
-        self.progress=QProgressBar()
+        self.cursor_note = label("", "tiny", True)
+        col.addWidget(self.cursor_note)
+        self.progress = QProgressBar()
         self.progress.setTextVisible(False)
         self.progress.hide()
         col.addWidget(self.progress)
-        bar=layout()
-        self.show_log=button("查看清单",self.open_log)
-        self.show_target=button("打开目标目录",lambda:reveal(self.dest.text()),"folder")
-        self.show_log.hide()
-        self.show_target.hide()
-        bar.addWidget(self.show_log)
-        bar.addWidget(self.show_target)
+        bar = layout()
+        self.show_log = button("查看清单", self.open_log)
+        self.show_target = button("打开目标目录", lambda: reveal(self.dest.text()), "folder")
+        self.rescan_btn = button("重新扫描", self.rescan_target, "refresh")
+        self.open_batch_btn = button("在归档中心查看", self.request_open_batch, "archive")
+        for w in (self.show_log, self.show_target, self.rescan_btn, self.open_batch_btn):
+            w.hide()
+            bar.addWidget(w)
         bar.addStretch()
-        self.pause=button("暂停",self.toggle_pause)
+        self.pause = button("暂停", self.toggle_pause)
         self.pause.hide()
         bar.addWidget(self.pause)
-        self.back=button("关闭",self.reject)
+        self.back = button("关闭", self.reject)
         bar.addWidget(self.back)
-        self.check=button("预览计划",self.prepare,"search",tip="核对文件与可用空间，暂不写入归档目录")
-        self.start=button("确认复制",self.copy,"archive","primary","按年月复制并校验，保留原件。实况按组归档，同名不同内容自动加序号")
+        self.check = button("预览计划", self.prepare, "search", tip="核对文件与可用空间，暂不写入归档目录")
+        self.start = button("确认复制", self.copy, "archive", "primary", "按年月复制并校验，保留原件。实况按组归档，同名不同内容自动加序号")
         bar.addWidget(self.check)
         bar.addWidget(self.start)
         col.addLayout(bar)
         self.invalidate()
 
     def choose(self):
-        folder=QFileDialog.getExistingDirectory(self,"选择独立的归档目录",self.dest.text())
+        folder = QFileDialog.getExistingDirectory(self, "选择独立的归档目录", self.dest.text())
         if folder:
             self.dest.setText(folder)
             self.prepare()
 
-    def invalidate(self,*_):
-        old=self.table.model()
-        if old is not None:
-            old.deleteLater()
-        self.plan=None
+    def invalidate(self, *_):
+        self.tree.clear()
+        self.plan = None
         self.start.setEnabled(False)
         self.check.setEnabled(bool(self.dest.text()))
         self.start.setText("确认复制")
         self.summary.setText("等待预览" if self.dest.text() else "尚未选择目录")
         self.details.clear()
-        self.table.setModel(None)
-        self.show_target.hide()
-        self.show_log.hide()
+        self.cursor_note.setText(
+            "说明：完整无异常执行后将更新该目标与来源的增量起点。"
+            if (self.full_scope and self.mode in (archive.MODE_ALL, archive.MODE_SINCE_LAST))
+            else "说明：当前为选定范围/筛选/重试预览，不会更新增量起点。"
+        )
+        for w in (self.show_target, self.show_log, self.rescan_btn, self.open_batch_btn):
+            w.hide()
 
     def prepare(self):
         self.invalidate()
-        target=self.dest.text()
-        options=dict(prefix=self.prefix.isChecked(),unknown=self.unknown.isChecked(),partial=self.partial.isChecked())
-        self.run("正在准备预览",lambda ctl:archive.prepare(self.catalog,self.items,target,ctl,**options),False)
+        target = self.dest.text()
+        kw = dict(
+            prefix=self.prefix.isChecked(),
+            unknown=self.unknown.isChecked(),
+            partial=self.partial.isChecked(),
+            allow_group_rename=self.group_rename.isChecked(),
+            mode=self.mode,
+            entry_point=self.entry_point,
+            parent_batch_id=self.parent_batch_id,
+            full_scope=self.full_scope,
+            volume_fn=self.volume_fn,
+        )
+        if self.mode in (archive.MODE_RETRY_FAILED, archive.MODE_RESUME_INCOMPLETE) and self.parent_batch_id:
+            self.run("正在准备预览", lambda ctl: archive.prepare_for_mode(
+                self.catalog, target, ctl, source_id=self.source_id, **kw), False)
+        else:
+            self.run("正在准备预览", lambda ctl: archive.prepare_for_mode(
+                self.catalog, target, ctl, source_id=self.source_id, selected_items=self.items, **kw), False)
 
     def copy(self):
         if self.plan:
-            self.run("正在复制并校验",lambda ctl:archive.execute(self.catalog,self.plan,ctl),True)
+            self.run("正在复制并校验", lambda ctl: archive.execute(
+                self.catalog, self.plan, ctl,
+                entry=self.entry_point, mode=self.mode,
+                parent_batch_id=self.parent_batch_id,
+                source_scope=(f"src:{self.source_id}" if self.source_id else "all"),
+                volume_fn=self.volume_fn,
+            ), True)
 
-    def run(self,title,func,copy):
+    def rescan_target(self):
+        if not self.result_info or not self.result_info.get("source"):
+            return
+        sid = self.result_info["source"]
+        self.run("正在重新扫描归档目录", lambda ctl: self.catalog.scan(ctl, {sid}), "rescan")
+
+    def request_open_batch(self):
+        if self.result_info and self.result_info.get("batch_id"):
+            self.open_batch_requested = self.result_info["batch_id"]
+            self.accept()
+
+    def run(self, title, func, copy):
         if self.job:
             return
-        self.copying=copy
+        self.copying = copy
         self.summary.setText(title)
         self.details.clear()
-        self.show_target.hide()
-        self.show_log.hide()
-        for b in [self.check,self.start,self.pick,*self.opts]:
+        for w in (self.show_target, self.show_log, self.rescan_btn, self.open_batch_btn):
+            w.hide()
+        for b in [self.check, self.start, self.pick, *self.opts]:
             b.setEnabled(False)
         self.back.setText("停止")
         self.pause.setText("暂停")
         self.pause.show()
-        self.progress.setRange(0,0)
+        self.progress.setRange(0, 0)
         self.progress.show()
-        self.job=Task(self,func)
+        self.job = Task(self, func)
         self.job.progress.connect(self.update_progress)
         self.job.finished.connect(self.complete)
         self.job.start()
 
-    def update_progress(self,text,done,total):
+    def update_progress(self, text, done, total):
         self.summary.setText(text)
-        progress(self.progress,done,total)
+        progress(self.progress, done, total)
 
     def toggle_pause(self):
         if self.job:
-            flag=self.job.control.paused
+            flag = self.job.control.paused
             if flag.is_set():
                 flag.clear()
                 self.pause.setText("暂停")
@@ -450,10 +510,61 @@ class ArchiveDialog(QDialog):
                 flag.set()
                 self.pause.setText("继续")
 
+    def _populate_tree(self):
+        self.tree.clear()
+        pal = style.palette()
+        groups = self.plan.month_groups()
+        for g in groups:
+            top = QTreeWidgetItem([
+                g["key"],
+                f"{g['items']:,} 项",
+                f"新增 {g['new_files']:,} 个文件",
+                media.human_size(g["new_bytes"]),
+                "",
+            ])
+            fnt = top.font(0)
+            fnt.setBold(True)
+            for c in range(5):
+                top.setFont(c, fnt)
+            self.tree.addTopLevelItem(top)
+            for e in g["entries"]:
+                src_names = " + ".join(Path(f.path).name for f in e.item.parts + e.item.extras)
+                dest_rel = " · ".join(str(c.dest.relative_to(self.plan.root)) for c in e.copies) or "—"
+                add_bytes = sum(c.source.size for c in e.copies if not c.skip)
+                notes = [x for x in (e.note, e.reason if e.copies or e.needs_group_rename else "") if x]
+                row = QTreeWidgetItem([
+                    e.action,
+                    src_names,
+                    dest_rel,
+                    media.human_size(add_bytes),
+                    " · ".join(notes),
+                ])
+                if e.needs_group_rename or e.reason or e.partial:
+                    row.setForeground(0, QColor(pal["note_fg"]))
+                else:
+                    row.setForeground(0, QColor(pal["accent_text"]))
+                tip = "\n".join(str(c.source.path) + " → " + str(c.dest) for c in e.copies) or (e.item.main.path + "\n" + e.reason)
+                if e.note:
+                    tip += "\n" + e.note
+                for c in range(5):
+                    row.setToolTip(c, tip)
+                top.addChild(row)
+                for c in e.copies:
+                    detail_txt = "已有校验一致，跳过" if c.skip else "将复制并校验"
+                    child = QTreeWidgetItem([
+                        "跳过" if c.skip else "写入",
+                        c.source.path,
+                        str(c.dest),
+                        media.human_size(0 if c.skip else c.source.size),
+                        detail_txt,
+                    ])
+                    row.addChild(child)
+            top.setExpanded(len(groups) <= 6)
+
     def complete(self):
-        job,self.job=self.job,None
+        job, self.job = self.job, None
         self.back.setText("关闭")
-        for b in [self.check,self.pick,*self.opts]:
+        for b in [self.check, self.pick, *self.opts]:
             b.setEnabled(True)
         self.progress.hide()
         self.pause.hide()
@@ -462,41 +573,70 @@ class ArchiveDialog(QDialog):
             self.summary.setText("任务已停止" if job.stopped else "无法完成")
             self.details.setText(job.error or "可以重新生成计划继续。")
             return
-        if self.copying:
-            res=self.result_info=job.result
-            self.summary.setText(archive.result_summary(res))
-            self.details.setText(res["first_error"] or ("归档目录已关联" if res.get("source") and not res["canceled"] else "已保存校验清单"))
+        if self.copying == "rescan":
+            self.summary.setText("归档目录已重新扫描")
+            self.details.setText(str(job.result or ""))
             self.show_log.show()
             self.show_target.show()
+            self.open_batch_btn.show()
+            return
+        if self.copying:
+            res = self.result_info = job.result
+            self.summary.setText(archive.result_summary(res))
+            extra = f"新写入 {res.get('written_files', 0):,} 个文件 · {media.human_size(res.get('written_bytes', 0))}"
+            if res.get("cursor_advanced"):
+                extra += " · 已更新增量起点"
+            if res.get("scan_warning"):
+                self.details.setText(res["scan_warning"] + " · " + extra)
+                self.rescan_btn.show()
+            else:
+                self.details.setText(res["first_error"] or (
+                    ("归档目录已关联 · " + extra) if res.get("source") and not res["canceled"] else ("已保存校验清单 · " + extra)
+                ))
+            self.show_log.show()
+            self.show_target.show()
+            if res.get("batch_id"):
+                self.open_batch_btn.show()
             self.check.setText("重新预览")
             return
-        self.plan=job.result
-        model=ArchiveRows(self.plan,self)
-        self.table.setModel(model)
-        self.table.setColumnWidth(0,125)
-        self.table.setColumnWidth(3,100)
-        for c in [1,2]:
-            self.table.horizontalHeader().setSectionResizeMode(c,QHeaderView.Stretch)
-        pending=self.plan.pending
-        n=sum(any(not c.skip for c in e.copies) for e in self.plan.entries)
-        skipped=sum(bool(e.reason) for e in self.plan.entries)
-        size=self.plan.size
+        self.plan = job.result
+        self._populate_tree()
+        pending = self.plan.pending
+        n = sum(any(not c.skip for c in e.copies) for e in self.plan.entries)
+        skipped = sum(bool(e.reason) for e in self.plan.entries)
+        rename_need = sum(1 for e in self.plan.entries if e.needs_group_rename)
+        size = self.plan.size
         try:
-            free=shutil.disk_usage(self.plan.root).free
+            free = shutil.disk_usage(self.plan.root).free
         except OSError:
-            free=-1
+            free = -1
+        if self.plan.empty_message:
+            self.summary.setText(self.plan.empty_message)
+            self.details.setText(
+                f"另有 {self.plan.incomplete_count:,} 条历史未完成/暂缓/失败记录可在归档中心查看。"
+                if self.plan.incomplete_count else "请返回归档中心查看其他范围。"
+            )
+            self.start.setEnabled(False)
+            return
         self.summary.setText(f"将复制 {n:,} 项  ·  {len(pending):,} 个文件  ·  {media.human_size(size)}")
-        existing=len(self.items)-n-skipped
-        msg=f"已存在 {existing:,} 项   ·   暂缓 {skipped:,} 项   ·   "
-        if free<size:
-            msg+="目标不可用或空间不足。"
+        existing = len(self.plan.entries) - n - skipped
+        msg = f"已存在 {existing:,} 项   ·   暂缓 {skipped:,} 项   ·   "
+        if rename_need:
+            msg += f"需整组另存 {rename_need:,} 项（勾选“确认整组另存”后写入）   ·   "
+        if free < size:
+            msg += "目标不可用或空间不足。"
         else:
-            msg+=f"剩余空间 {media.human_size(free)}"
-        if any(Path(e.item.main.path).drive.lower()==self.plan.root.drive.lower() for e in self.plan.entries):
-            msg+="   ·   同一磁盘"
+            msg += f"剩余空间 {media.human_size(free)}"
+        if any(Path(e.item.main.path).drive.lower() == self.plan.root.drive.lower() for e in self.plan.entries):
+            msg += "   ·   同一磁盘"
         self.details.setText(msg)
+        self.cursor_note.setText(
+            "说明：完整无异常执行后将更新该目标与来源的增量起点。"
+            if self.plan.will_advance_cursor
+            else "说明：本次不会更新增量起点。"
+        )
         self.start.setText("关联目录" if existing and not pending else "确认复制")
-        self.start.setEnabled(bool(pending or existing) and free>=size)
+        self.start.setEnabled(bool(pending or existing) and free >= size)
 
     def open_log(self):
         if self.result_info:
@@ -509,7 +649,7 @@ class ArchiveDialog(QDialog):
             return
         super().reject()
 
-    def closeEvent(self,event):
+    def closeEvent(self, event):
         if self.job:
             self.reject()
             event.ignore()
