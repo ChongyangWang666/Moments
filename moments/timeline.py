@@ -42,6 +42,7 @@ class Timeline(QAbstractScrollArea):
     opened=Signal(int)
     context=Signal(int,object)
     fav=Signal(int)
+    deleteRequested=Signal()
     positionChanged=Signal(str)
 
     def __init__(self, directory):
@@ -370,7 +371,10 @@ class Timeline(QAbstractScrollArea):
         if e.key()==Qt.Key_Escape:
             self.select(set())
         elif e.key()==Qt.Key_A and e.modifiers()&Qt.ControlModifier:
-            self.select({it.id for it in self.data})
+            scope={it.id for it in self.data}
+            self.select(self.selected-scope if scope and scope<=self.selected else self.selected|scope)
+        elif e.key()==Qt.Key_Delete and not e.isAutoRepeat() and self.selected:
+            self.deleteRequested.emit()
         elif e.key() in (Qt.Key_Return,Qt.Key_Space) and self.data:
             self.opened.emit(max(0,self.anchor))
         elif e.key() in (Qt.Key_Left,Qt.Key_Right,Qt.Key_Up,Qt.Key_Down) and self.data:

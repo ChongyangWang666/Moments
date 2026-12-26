@@ -134,3 +134,119 @@ def execute_removal(catalog,request,move=recycle_file):
         return None,failure
     updated=group_files(remaining+item.extras)
     return next((it for it in updated if it.kind!="extra" and not it.missing),None),failure
+
+
+def _targets_for_item(item):
+    f=item.main
+    if item.kind=="live":
+        return local_pairs(item).get(normalized(Path(f.path).parent)) or [f]
+    return [f]
+
+
+@dataclass(frozen=True)
+class BatchRemoval:
+    requests: tuple
+    skipped: tuple = ()
+    outside: int = 0
+
+    @property
+    def files(self):
+        return tuple(f for r in self.requests for f in r.targets)
+
+    @property
+    def last_count(self):
+        return sum(1 for r in self.requests if r.last)
+
+    @property
+    def kept_copy_count(self):
+        return sum(1 for r in self.requests if not r.last)
+
+    @property
+    def prompt(self):
+        parts=[f"即将把 {len(self.requests):,} 项（共 {len(self.files):,} 个文件）移入系统回收站。"]
+        if self.last_count and self.kept_copy_count:
+            parts.append(f"其中 {self.last_count:,} 项含最后一份可用文件，{self.kept_copy_count:,} 项仍保留其他副本。")
+        elif self.last_count:
+            parts.append(f"其中 {self.last_count:,} 项均为最后一份可用文件。")
+        elif self.kept_copy_count:
+            parts.append("所选文件均仍保留其他可用副本。")
+        if self.outside:
+            parts.append(f"含当前视图外 {self.outside:,} 项。")
+        if self.skipped:
+            parts.append(f"另跳过 {len(self.skipped):,} 项（离线或暂不可回收）。")
+        return "".join(parts)
+
+
+def inspect_batch_removal(catalog,items,*,outside=0):
+    requests=[]
+    skipped=[]
+    seen_files=set()
+    for item in items:
+        if item.kind=="extra":
+            skipped.append((item,"附件请在详情中管理"))
+            continue
+        if not item.main.available:
+            skipped.append((item,"文件缺失" if item.missing else "来源离线"))
+            continue
+        targets=[f for f in _targets_for_item(item) if f.id not in seen_files]
+        if not targets:
+            continue
+        try:
+            req=inspect_removal(catalog,item,targets)
+        except (ValueError,OSError) as exc:
+            skipped.append((item,str(exc)))
+            continue
+        seen_files.update(f.id for f in req.targets)
+        requests.append(req)
+    if not requests:
+        reasons=dict.fromkeys(reason for _,reason in skipped)
+        detail="、".join(list(reasons)[:4]) or "无可用文件"
+        raise ValueError(f"所选项目均无法移入回收站：{detail}")
+    return BatchRemoval(tuple(requests),tuple(skipped),outside)
+
+
+def execute_batch_removal(catalog,batch,move=recycle_file,control=None):
+    """Move validated requests to the system Recycle Bin sequentially, stopping on first error."""
+    com_init=False
+    if os.name=="nt" and move is recycle_file:
+        import ctypes
+        hr=ctypes.windll.ole32.CoInitializeEx(None,0x2)
+        com_init=hr in (0,1)
+    removed_ids=set()
+    moved_paths=[]
+    failure=""
+    stopped=False
+    def counting_move(path):
+        move(path)
+        moved_paths.append(path)
+    try:
+        total=len(batch.requests)
+        for idx,req in enumerate(batch.requests):
+            if control is not None:
+                try:
+                    control.check()
+                except Exception:
+                    stopped=True
+                    break
+                control.progress(f"正在移入回收站  ·  {idx+1:,} / {total:,}",idx,total)
+            try:
+                _,req_failure=execute_removal(catalog,req,move=counting_move)
+            except (OSError,ValueError) as exc:
+                failure=str(exc)
+                break
+            removed_ids.add(req.item.id)
+            if req_failure:
+                failure=req_failure
+                break
+    finally:
+        if com_init:
+            import ctypes
+            ctypes.windll.ole32.CoUninitialize()
+    return dict(
+        removed_ids=removed_ids,
+        removed_items=len(removed_ids),
+        removed_files=len(moved_paths),
+        skipped=len(batch.skipped),
+        failure=failure,
+        stopped=stopped,
+    )

@@ -202,24 +202,29 @@ class Inspector(QScrollArea):
         self.verticalScrollBar().setValue(0)
 
 
+def _recycle_dialog_css():
+    t=style.palette()
+    return f"""
+        QDialog{{background:{t['dialog_bg']}}}
+        QLabel{{color:{t['inspector_text']};font-size:14px}}
+        QLabel#danger{{color:#ffb5ac;font-size:17px;font-weight:bold}}
+        QLabel#caption{{color:{t['inspector_text']};font-size:17px;font-weight:bold}}
+        QLabel#skipnote{{color:{t['inspector_alert']};font-size:13px}}
+        QTextEdit#path{{font-size:13px;background:{t['dialog_path_bg']};color:{t['dialog_path_fg']};border:none;border-radius:7px;padding:7px}}
+        QPushButton#cancel {{background:{t['inspector_card']};color:{t['inspector_text']};border:1px solid {t['inspector_rule']};padding:8px 15px;border-radius:8px}}
+        QPushButton#cancel:hover {{background:{t['inspector_mini_hover']}}}
+        QPushButton#remove {{background:#a73f40;color:white;padding:8px 15px;border:1px solid #c3696a;border-radius:8px}}
+        QPushButton#remove:hover {{background:#bd4c4e}}
+        QPushButton#remove:focus {{border:2px solid #ffd1cc}}
+    """
+
+
 class RecycleDialog(QDialog):
     def __init__(self,parent,request):
         super().__init__(parent)
         self.setWindowTitle("确认删除")
         self.setFixedWidth(510)
-        t=style.palette()
-        self.setStyleSheet(f"""
-            QDialog{{background:{t['dialog_bg']}}}
-            QLabel{{color:{t['inspector_text']};font-size:14px}}
-            QLabel#danger{{color:#ffb5ac;font-size:17px;font-weight:bold}}
-            QLabel#caption{{color:{t['inspector_text']};font-size:17px;font-weight:bold}}
-            QTextEdit#path{{font-size:13px;background:{t['dialog_path_bg']};color:{t['dialog_path_fg']};border:none;border-radius:7px;padding:7px}}
-            QPushButton#cancel {{background:{t['inspector_card']};color:{t['inspector_text']};border:1px solid {t['inspector_rule']};padding:8px 15px;border-radius:8px}}
-            QPushButton#cancel:hover {{background:{t['inspector_mini_hover']}}}
-            QPushButton#remove {{background:#a73f40;color:white;padding:8px 15px;border:1px solid #c3696a;border-radius:8px}}
-            QPushButton#remove:hover {{background:#bd4c4e}}
-            QPushButton#remove:focus {{border:2px solid #ffd1cc}}
-        """)
+        self.setStyleSheet(_recycle_dialog_css())
         col=layout(self,True,14,(22,22,22,22))
         col.addWidget(label("确认移入回收站？","caption"))
         col.addWidget(label(request.prompt,"danger" if request.last else "",True))
@@ -240,6 +245,44 @@ class RecycleDialog(QDialog):
         cancel=button("取消",self.reject,role="cancel")
         row.addWidget(cancel)
         confirm=button("仍然移入回收站" if request.last else "移入回收站",self.accept,role="remove")
+        confirm.setAutoDefault(True)
+        confirm.setDefault(True)
+        confirm.setFocus()
+        row.addWidget(confirm)
+        col.addLayout(row)
+
+
+class BatchRecycleDialog(QDialog):
+    def __init__(self,parent,batch):
+        super().__init__(parent)
+        self.setWindowTitle("确认批量删除")
+        self.setFixedWidth(580)
+        self.setStyleSheet(_recycle_dialog_css())
+        col=layout(self,True,12,(22,22,22,22))
+        col.addWidget(label("确认批量移入回收站？","caption"))
+        col.addWidget(label(batch.prompt,"danger" if batch.last_count else "",True))
+        paths=[f.path for f in batch.files]
+        box=QTextEdit()
+        box.setObjectName("path")
+        box.setReadOnly(True)
+        box.setFocusPolicy(Qt.NoFocus)
+        box.setWordWrapMode(QTextOption.WrapAnywhere)
+        box.setPlainText("\n".join(paths))
+        box.ensurePolished()
+        box.document().setTextWidth(self.width()-84)
+        box.setFixedHeight(max(48,min(240,int(box.document().size().height())+18)))
+        col.addWidget(box)
+        if batch.skipped:
+            counts={}
+            for _,reason in batch.skipped:
+                counts[reason]=counts.get(reason,0)+1
+            summary="、".join(f"{r}（{n} 项）" for r,n in list(counts.items())[:4])
+            col.addWidget(label("已跳过："+summary,"skipnote",True))
+        row=layout()
+        row.addStretch()
+        cancel=button("取消",self.reject,role="cancel")
+        row.addWidget(cancel)
+        confirm=button("仍然移入回收站" if batch.last_count else "移入回收站",self.accept,role="remove")
         confirm.setAutoDefault(True)
         confirm.setDefault(True)
         confirm.setFocus()

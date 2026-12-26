@@ -11,6 +11,8 @@ from .style import layout,panel,button,label,line,BrandMark,icon,WelcomeArt,Filt
 from .timeline import Timeline
 from .dialogs import (Task,SourceDialog,TimeDialog,ArchiveDialog,progress,confirm,warn,reveal)
 from .icloud_dialog import ICloudDialog
+from .inspector import BatchRecycleDialog,RecycleDialog
+from . import recycle
 from .smb_dialog import SmbTransferDialog
 from .transfer_dialog import TransferChoiceDialog,TransferDialog
 from .settings import SettingsDialog,load_settings
@@ -112,13 +114,20 @@ class Window(QMainWindow):
         self.group=FilterBox()
         self.group.addItems(["按日","按月","按年"])
         self.source_filter=FilterBox()
-        self.source_filter.setMaximumWidth(158)
+        self.source_filter.setMaximumWidth(138)
+        self.state_filter=FilterBox()
+        self.state_filter.addItem("全部状态","")
+        self.state_filter.addItem("在线可用","online")
+        self.state_filter.addItem("来源离线","offline")
+        self.state_filter.setMinimumWidth(118)
+        self.state_filter.setMaximumWidth(128)
+        self.state_filter.setToolTip("按来源在线或离线状态筛选（实况任一组件离线计为来源离线）")
         self.jump=FilterBox()
         self.jump.setMinimumWidth(114)
         self.jump.activated.connect(self.go_to)
-        for w in (self.sort,self.group,self.source_filter,self.jump):
+        for w in (self.sort,self.group,self.source_filter,self.state_filter,self.jump):
             row.addWidget(w)
-        for w in (self.sort,self.group,self.source_filter):
+        for w in (self.sort,self.group,self.source_filter,self.state_filter):
             w.activated.connect(lambda *_:self.filter())
         row.addStretch()
         self.count=label("","muted")
@@ -141,6 +150,8 @@ class Window(QMainWindow):
         self.pair_button=button("配对",self.pair,"link","flat")
         bar.addWidget(self.pair_button)
         bar.addWidget(button("归档",self.archive,"archive","flat"))
+        self.del_btn=button("删除",self.delete_selected,"trash","flat","移入系统回收站 · Delete")
+        bar.addWidget(self.del_btn)
         bar.addWidget(button("",lambda:self.grid.select(set()),"close","flat","清除选择"))
         self.stack=QStackedWidget()
         body.addWidget(self.stack,1)
@@ -151,6 +162,7 @@ class Window(QMainWindow):
         self.grid.selectionChanged.connect(self.update_actions)
         self.grid.fav.connect(lambda i:self.favorite([self.grid.data[i]]))
         self.grid.context.connect(self.context)
+        self.grid.deleteRequested.connect(self.delete_selected)
         self.stack.addWidget(self.grid)
         self.welcome,center=panel("",True,12)
         center.addStretch(2)
@@ -177,7 +189,7 @@ class Window(QMainWindow):
         self.stop.hide()
         row.addWidget(self.pause_btn)
         row.addWidget(self.stop)
-        self.all_btn=button("全选当前范围",lambda:self.grid.select({it.id for it in self.grid.data}),"check","flat")
+        self.all_btn=button("全选当前范围",self.toggle_select_all,"check","flat")
         row.addWidget(self.all_btn)
         row.addWidget(button("",self.show_help,"info","flat","使用帮助"))
         right.addWidget(status)
@@ -315,10 +327,15 @@ class Window(QMainWindow):
         term=self.search.text().casefold().strip()
         tagmatches={i for i,_,n in self.labels if term in n.casefold()}
         sid=self.source_filter.currentData()
+        state=self.state_filter.currentData()
         def include(it):
             if (self.tab=="missing")!=it.missing or (it.kind=="extra" and self.tab!="issue"):
                 return False
             if sid and not any(f.source==sid and (self.tab=="missing" or not f.missing) for f in it.files):
+                return False
+            if self.tab!="missing" and state=="online" and not it.available:
+                return False
+            if self.tab!="missing" and state=="offline" and it.available:
                 return False
             if self.tab in ("photo","video","live") and it.kind!=self.tab:
                 return False
@@ -361,6 +378,7 @@ class Window(QMainWindow):
         self.add_btn.setVisible(not empty)
         self.refresh.setVisible(not empty)
         self.all_btn.setVisible(bool(rows) and self.tab!="missing")
+        self.state_filter.setDisabled(self.tab=="missing")
         self.archive_button.setEnabled(bool(rows or self.grid.selected) and self.tab!="missing" and not self.job)
         if empty:
             self.stack.setCurrentWidget(self.welcome)
@@ -377,7 +395,25 @@ class Window(QMainWindow):
         if date is not None:
             self.grid.verticalScrollBar().setValue(self.grid.start_y.get(date,0))
 
+    def toggle_select_all(self):
+        if self.tab=="missing" or not self.grid.data:
+            return
+        scope={it.id for it in self.grid.data}
+        if scope<=self.grid.selected:
+            self.grid.select(self.grid.selected-scope)
+        else:
+            self.grid.select(self.grid.selected|scope)
+
+    def _update_all_btn(self):
+        scope={it.id for it in self.grid.data}
+        all_selected=bool(scope) and scope<=self.grid.selected
+        self.all_btn.setText(" 取消全选当前范围" if all_selected else " 全选当前范围")
+        glyph="close" if all_selected else "check"
+        self.all_btn.setProperty("glyph",glyph)
+        self.all_btn.setIcon(icon(glyph,style.MUTED))
+
     def update_actions(self):
+        self._update_all_btn()
         self.actions.setVisible(bool(self.grid.selected) and self.tab!="missing")
         if not self.grid.selected:
             return
@@ -388,6 +424,9 @@ class Window(QMainWindow):
         self.pair_button.setVisible((len(items)==1 and (items[0].kind=="live" or items[0].candidate)) or
                                     (len(items)==2 and {it.kind for it in items}=={"photo","video"}))
         self.pair_button.setText("拆分实况" if items and items[0].kind=="live" else "配成实况")
+        deletable=any(it.main.available and it.kind!="extra" for it in items)
+        self.del_btn.setEnabled(deletable)
+        self.del_btn.setToolTip("移入系统回收站 · Delete" if deletable else "所选项目均为离线或暂不可回收")
 
     def chosen(self):
         return [it for it in self.items if it.id in self.grid.selected]
@@ -648,7 +687,76 @@ class Window(QMainWindow):
             if any(f.partner for f in self.grid.data[index].files):
                 menu.addAction("恢复自动配对",lambda:self.pair(reset=True))
         menu.addAction("归档",self.archive)
+        menu.addSeparator()
+        deletable=any(it.main.available and it.kind!="extra" for it in self.chosen())
+        act=menu.addAction("移入回收站…",self.delete_selected)
+        act.setEnabled(deletable)
         menu.exec(pos)
+
+    def delete_selected(self):
+        if self.busy() or self.tab=="missing" or not self.grid.selected:
+            return
+        items=self.chosen()
+        if not items:
+            return
+        outside=len(self.grid.selected.difference(it.id for it in self.grid.data))
+        try:
+            batch=recycle.inspect_batch_removal(self.catalog,items,outside=outside)
+        except (ValueError,OSError) as exc:
+            return warn(self,exc)
+        if len(batch.requests)==1 and not batch.skipped and not batch.outside:
+            dlg=RecycleDialog(self,batch.requests[0])
+        else:
+            dlg=BatchRecycleDialog(self,batch)
+        accepted=dlg.exec()
+        dlg.deleteLater()
+        if not accepted:
+            return
+        self.job=Task(self,lambda ctl:recycle.execute_batch_removal(self.catalog,batch,control=ctl))
+        self.job.progress.connect(self.on_progress)
+        self.job.finished.connect(self.delete_finished)
+        self.stop.show()
+        self.progress.show()
+        self.refresh.setEnabled(False)
+        self.add_btn.setEnabled(False)
+        self.actions.setEnabled(False)
+        self.status.setText("正在将所选项目移入回收站…")
+        self.progress.setRange(0,max(1,len(batch.requests)))
+        self.progress.setValue(0)
+        self.job.start()
+
+    def delete_finished(self):
+        job,self.job=self.job,None
+        self.stop.hide()
+        self.progress.hide()
+        self.refresh.setEnabled(True)
+        self.add_btn.setEnabled(True)
+        self.actions.setEnabled(True)
+        res=job.result
+        err=job.error
+        job.deleteLater()
+        if err:
+            warn(self,err)
+            self.update_sources()
+            self.reload()
+            return
+        removed_ids=res["removed_ids"]
+        if removed_ids:
+            self.grid.selected.difference_update(removed_ids)
+        if res["failure"]:
+            title="仅回收了部分文件" if res["removed_files"] else "未能回收文件"
+            QMessageBox.warning(self,title,res["failure"])
+        parts=[f"已将 {res['removed_items']:,} 项（{res['removed_files']:,} 个文件）移入回收站"]
+        if res["skipped"]:
+            parts.append(f"跳过 {res['skipped']:,} 项")
+        if res["stopped"]:
+            parts.append("已停止")
+        elif res["failure"]:
+            parts.append("遇错已停止")
+        self.status.setText("  ·  ".join(parts))
+        self.grid.cache.clear()
+        self.update_sources()
+        self.reload()
 
     def more(self):
         menu=QMenu(self)
@@ -705,7 +813,7 @@ class Window(QMainWindow):
         QMessageBox.information(self,"使用帮助  ·  "+VERSION,
             "1   添加或拖入本地文件夹。iCloud 网页原片请先下载并解压。外接盘变动后按 F5 刷新。\n\n"
             "2   双击打开。滚轮或左右键翻页，Ctrl + 滚轮缩放，长按照片或按住空格播放实况，F 收藏，Delete 确认删除（Enter 确认，Esc 取消），F11 全屏，Esc 返回。\n\n"
-            "3   单击选中，Ctrl 多选，Shift 连选，Esc 清空。右键看详情、校时、管理实况。选中一张照片和一个视频可手动配对。按 Ctrl+, 打开设置切换配色与解码方式。\n\n"
+            "3   单击选中，Ctrl 多选，Shift 连选，“全选当前范围”/ Ctrl+A 再次点击可取消全选，Esc 清空。顶部“全部状态”可筛选在线可用或来源离线。选中后可在选择栏点击“删除”、右键或按 Delete 批量移入回收站。右键看详情、校时、管理实况。选中一张照片和一个视频可手动配对。按 Ctrl+, 打开设置切换配色与解码方式。\n\n"
             "4   按年月归档默认使用已选项目，未选择时使用当前筛选结果。预览后确认才复制。日期未知、实况缺件默认暂缓。\n\n"
             "5   归档目录会自动加入来源。详情中可逐份移入回收站。外部删除全部副本后，刷新可在“缺失文件”中查看。\n\n"
             "图库记录和缓存保存在本机。iCloud 盘点不登录 Apple 账户，仅读取本机可见目录状态。")

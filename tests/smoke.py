@@ -15,14 +15,15 @@ from moments.viewer import Viewer
 from moments import previews
 from moments.timeline import cached_preview
 from moments import viewer as viewer_module
-from moments.inspector import RecycleDialog
-from moments.recycle import inspect_removal
+from moments.inspector import BatchRecycleDialog,RecycleDialog
+from moments.recycle import inspect_batch_removal,inspect_removal
+from moments import recycle as recycle_module
 from moments.settings import SettingsDialog,load_settings
 from moments.icloud_dialog import ICloudDialog
 from moments.transfer_dialog import TransferChoiceDialog,TransferDialog
 from moments.smb_dialog import SmbTransferDialog
 from moments import icloud,smb,style,transfer
-from tests.sample import fixture
+from tests.sample import fixture,still
 
 
 def run(app):
@@ -77,6 +78,93 @@ def run(app):
             win.apply_label(album,True)
             assert item.favorite and item.labels
             shot(win,"selected")
+            # Verify minimum width timeline toolbar still fits cleanly with online/offline filter.
+            win.resize(975,600)
+            shot(win,"timeline-min")
+            win.resize(1250,795)
+            # Verify select-all toggles between selecting and deselecting current scope.
+            assert "全选当前范围" in win.all_btn.text()
+            win.all_btn.click()
+            assert len(win.grid.selected)==len(win.grid.data)==15
+            assert "取消全选当前范围" in win.all_btn.text()
+            shot(win,"selected-all")
+            win.all_btn.click()
+            assert not win.grid.selected
+            assert "全选当前范围" in win.all_btn.text()
+            QTest.keyClick(win.grid,Qt.Key_A,Qt.ControlModifier)
+            assert len(win.grid.selected)==15
+            QTest.keyClick(win.grid,Qt.Key_A,Qt.ControlModifier)
+            assert not win.grid.selected
+            # Verify online/offline state filter works cleanly.
+            off_dir=root/"offline_src"
+            off_dir.mkdir()
+            still(off_dir/"off.jpg",index=99)
+            off_sid=catalog.add_source(off_dir)
+            win.update_sources()
+            win.scan({off_sid})
+            wait(lambda:not win.job and not win.loading)
+            with catalog.db() as db:
+                db.execute("UPDATE sources SET status='离线' WHERE id=?",(off_sid,))
+                db.execute("UPDATE files SET available=0 WHERE source=?",(off_sid,))
+            win.update_sources()
+            win.reload()
+            wait(lambda:not win.loading)
+            win.state_filter.setCurrentIndex(2)
+            win.filter()
+            assert len(win.grid.data)==1 and win.grid.data[0].issue=="来源离线"
+            off_item=win.grid.data[0]
+            win.grid.select({off_item.id})
+            assert not win.del_btn.isEnabled()
+            win.state_filter.setCurrentIndex(1)
+            win.filter()
+            assert len(win.grid.data)==15 and all(it.available for it in win.grid.data)
+            win.state_filter.setCurrentIndex(0)
+            win.filter()
+            # Verify batch recycle dialog, Esc cancel, Enter confirm (skipping offline item), and restore.
+            batch_photo=next(it for it in win.items if it.available and it.kind=="photo" and not it.duplicates)
+            batch_live=next(it for it in win.items if it.available and it.kind=="live")
+            win.grid.select({batch_photo.id,batch_live.id,off_item.id})
+            assert win.del_btn.isEnabled()
+            b_preview=inspect_batch_removal(catalog,win.chosen(),outside=0)
+            bdlg=BatchRecycleDialog(win,b_preview)
+            bdlg.show()
+            shot(bdlg,"batch-confirm")
+            bdlg.reject()
+            bdlg.deleteLater()
+            batch_trash=root/"batch-trash"
+            batch_trash.mkdir()
+            batch_moved=[]
+            orig_batch_exec=recycle_module.execute_batch_removal
+            def sim_batch_exec(cat,batch,move=None,control=None):
+                def mover(p):
+                    src=Path(p)
+                    batch_moved.append(src)
+                    src.rename(batch_trash/src.name)
+                return orig_batch_exec(cat,batch,move=mover,control=control)
+            recycle_module.execute_batch_removal=sim_batch_exec
+            try:
+                QTimer.singleShot(80,lambda:QTest.keyPress(app.activeModalWidget(),Qt.Key_Escape))
+                QTest.keyPress(win.grid,Qt.Key_Delete)
+                assert not batch_moved
+                QTimer.singleShot(80,lambda:QTest.keyPress(app.activeModalWidget(),Qt.Key_Return))
+                QTest.keyPress(win.grid,Qt.Key_Delete)
+                wait(lambda:not win.job and not win.loading and len(batch_moved)==3)
+                assert len([it for it in win.items if it.kind!="extra"])==14
+                assert any(it.kind=="extra" and Path(it.main.path).name=="IMG_8300.AAE" for it in win.items)
+                assert off_item.id in win.grid.selected
+            finally:
+                recycle_module.execute_batch_removal=orig_batch_exec
+                for src in batch_moved:
+                    (batch_trash/src.name).rename(src)
+                with catalog.db() as db:
+                    db.execute("UPDATE files SET trashed=0,available=1,missing=0 WHERE source!=?",(off_sid,))
+                    db.execute("DELETE FROM files WHERE source=?",(off_sid,))
+                    db.execute("DELETE FROM sources WHERE id=?",(off_sid,))
+                win.grid.select(set())
+                win.update_sources()
+                win.reload()
+                wait(lambda:not win.loading)
+                assert len(win.items)==15
             d=TimeDialog(win,[item])
             d.show()
             shot(d,"clock")

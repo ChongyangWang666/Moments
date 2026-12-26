@@ -7,7 +7,8 @@ from pathlib import Path
 
 from moments import archive,media
 from moments.library import Catalog,Control,SCHEMA,normalized
-from moments.recycle import inspect_removal, execute_removal, local_pairs
+from moments.recycle import (inspect_removal, execute_removal, inspect_batch_removal,
+                             execute_batch_removal, local_pairs)
 from tests.sample import CID,clip,still
 
 
@@ -353,6 +354,75 @@ class TestLibrary(unittest.TestCase):
         online=[it for it in items if it.available]
         self.assertEqual(len(online),1)
         self.assertEqual((online[0].kind,online[0].issue),("live",""))
+
+    def test_batch_removal_live_skip_offline_and_stop_on_error(self):
+        off=self.root/"离线"
+        off.mkdir()
+        still(off/"off.jpg",index=9)
+        s_off=self.cat.add_source(off)
+        still(self.src/"live.HEIC",cid=CID)
+        clip(self.src/"live.MOV",CID)
+        p_dup=self.src/"dup.jpg"
+        still(p_dup,index=2)
+        p_dup2=self.dst/"dup.jpg"
+        p_dup2.write_bytes(p_dup.read_bytes())
+        self.cat.add_source(self.dst)
+        p_last=self.src/"last.jpg"
+        still(p_last,index=3)
+        self.scan()
+        with self.cat.db() as db:
+            db.execute("UPDATE sources SET status='离线' WHERE id=?",(s_off,))
+            db.execute("UPDATE files SET available=0 WHERE source=?",(s_off,))
+        items=self.cat.all_items()
+        batch=inspect_batch_removal(self.cat,items,outside=1)
+        self.assertEqual(len(batch.requests),3)
+        self.assertEqual(len(batch.skipped),1)
+        self.assertEqual(batch.skipped[0][1],"来源离线")
+        self.assertEqual(batch.last_count,2)
+        self.assertEqual(batch.kept_copy_count,1)
+        self.assertIn("含当前视图外 1 项",batch.prompt)
+        self.assertIn("另跳过 1 项",batch.prompt)
+
+        # Error on second request must stop immediately without deleting later files
+        trash=self.root/"trash"
+        trash.mkdir()
+        moved=[]
+        first_target=batch.requests[0].targets[0].path
+        second_target=batch.requests[1].targets[0].path
+        def stop_on_second(path):
+            if path==second_target:
+                raise OSError("locked")
+            src=Path(path)
+            moved.append(src)
+            src.rename(trash/src.name)
+        res=execute_batch_removal(self.cat,batch,move=stop_on_second)
+        self.assertEqual(res["failure"],"locked")
+        self.assertEqual(res["removed_items"],1)
+        self.assertTrue(moved and Path(first_target) not in {p for p in moved if p.exists()})
+        self.assertTrue(Path(second_target).exists())
+        self.assertTrue(Path(batch.requests[2].targets[0].path).exists())
+
+        # Restore and delete cleanly
+        for m in moved:
+            (trash/m.name).rename(m)
+        with self.cat.db() as db:
+            db.execute("UPDATE files SET trashed=0,available=1,missing=0 WHERE source IN (?,?)",
+                       (self.sid,next(s["id"] for s in self.cat.sources() if s["root"]==str(self.dst))))
+        remaining_items=[it for it in self.cat.all_items() if it.available]
+        batch2=inspect_batch_removal(self.cat,remaining_items)
+        all_moved=[]
+        res2=execute_batch_removal(self.cat,batch2,move=lambda p:(all_moved.append(p),Path(p).rename(trash/Path(p).name)))
+        self.assertEqual(res2["failure"],"")
+        self.assertEqual(res2["removed_items"],3)
+        self.assertEqual(res2["removed_files"],4)
+        # Duplicate copy of dup.jpg must remain untouched on disk and in library
+        self.assertTrue(p_dup2.exists() or p_dup.exists())
+        after=self.cat.all_items()
+        self.assertEqual(sum(1 for it in after if it.available),1)
+        self.assertEqual(sum(1 for it in after if not it.available),1)
+        # Selecting only offline items must fail cleanly
+        with self.assertRaises(ValueError):
+            inspect_batch_removal(self.cat,[it for it in after if not it.available])
 
 
 if __name__=="__main__":
