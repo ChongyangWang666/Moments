@@ -75,7 +75,7 @@ class ImportRow(QFrame):
 
     def refresh_style(self):
         t = style.palette()
-        bg = t["menu_selected"] if self._active else "transparent"
+        bg = (t["menu_selected"] if t["dark"] else t["hover"]) if self._active else "transparent"
         ic_color = t["accent_text"] if self._active else t["muted"]
         title_color = t["ink"]
         sub_color = t["muted"]
@@ -885,7 +885,7 @@ class Window(QMainWindow):
                 self.jump.addItem(date or "日期待确认",date)
         if unresolved and not self.geocoding:
             self.lookup_places(unresolved)
-        self.count.setText(f"·  {len(rows):,} 项"+(" · 匹配地点中" if unresolved else ""))
+        self.count.setText(f"· {len(rows):,} 项"+(" · 匹配地点中" if unresolved else ""))
         empty=not self.sources and not self.items
         self.update_filter_bar(empty,by_import)
         self.search.setVisible(not empty)
