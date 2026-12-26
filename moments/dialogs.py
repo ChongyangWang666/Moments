@@ -464,8 +464,7 @@ class ArchiveDialog(QDialog):
             return
         if self.copying:
             res=self.result_info=job.result
-            state="已停止" if res["canceled"] else "归档结果"
-            self.summary.setText(f"{state}   ·   已复制 {res['copied']}   已存在 {res['existing']}   部分保存 {res['partial']}   暂缓 {res['pending']}   失败 {res['failed']}")
+            self.summary.setText(archive.result_summary(res))
             self.details.setText(res["first_error"] or ("归档目录已关联" if res.get("source") and not res["canceled"] else "已保存校验清单"))
             self.show_log.show()
             self.show_target.show()

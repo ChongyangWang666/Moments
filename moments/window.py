@@ -7,7 +7,7 @@ from PySide6.QtGui import QAction,QKeySequence,QShortcut
 from PySide6.QtWidgets import (QMainWindow,QWidget,QScrollArea,QStackedWidget,QApplication,
     QLineEdit,QSlider,QMenu,QFileDialog,QInputDialog,QMessageBox,QProgressBar,QSizePolicy,QDialog)
 
-from . import VERSION,geocoder,smb,style
+from . import VERSION,archive,geocoder,smb,style
 from .style import layout,panel,button,label,line,BrandMark,icon,WelcomeArt,FilterBox
 from .timeline import Timeline
 from .dialogs import (Task,SourceDialog,TimeDialog,ArchiveDialog,progress,confirm,warn,reveal,run_check)
@@ -877,7 +877,7 @@ class Window(QMainWindow):
         dlg.exec()
         if dlg.result_info:
             pref.write_text(dlg.result_info["target"],encoding="utf8")
-            self.status.setText("归档记录已保存")
+            self.status.setText(archive.result_summary(dlg.result_info))
             self.update_sources()
             self.grid.select(set())
             self.reload()

@@ -212,3 +212,13 @@ class TestIntegrity(unittest.TestCase):
         (self.b / "pic.jpg").write_bytes(b"z" * len(data))
         self.assertEqual(send(), "received")
         self.assertEqual((self.b / "pic_2.jpg").read_bytes(), data)
+
+    def test_mixed_archive_result_is_not_reported_as_full_success(self):
+        still(self.a / "pic.jpg")
+        still(self.a / "no-date.jpg", stamp="", index=1)
+        result = archive.execute(self.cat, archive.prepare(self.cat, self.scan(), self.dest, self.control), self.control)
+        self.assertIn("暂缓 1", archive.result_summary(result))
+        self.assertIn("已复制 1", archive.result_summary(result))
+        summary = archive.result_summary(dict(result, canceled=True, failed=2, partial=3))
+        for word in ("已停止", "失败 2", "部分保存 3"):
+            self.assertIn(word, summary)

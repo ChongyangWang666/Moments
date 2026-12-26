@@ -250,6 +250,13 @@ def _csv_row(writer, values):
     writer.writerow(["'"+x if isinstance(x,str) and x.startswith(("=","+","-","@","\t","\r")) else x for x in values])
 
 
+def result_summary(result):
+    counts = [("copied", "已复制"), ("existing", "已存在"), ("partial", "部分保存"),
+              ("pending", "暂缓"), ("failed", "失败")]
+    title = "已停止" if result["canceled"] else "归档结果"
+    return "  ·  ".join([title] + [f"{label} {result[key]:,}" for key, label in counts if result[key]])
+
+
 def execute(catalog: Catalog, plan: Plan, control: Control):
     root = safe_folder(catalog,plan.root)
     if root != plan.root or not root.is_dir():

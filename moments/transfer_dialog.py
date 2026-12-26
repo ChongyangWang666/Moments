@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QProgressBar, QSizePolicy, QTableView, QAbstractItemView, QWidget,
 )
 
-from . import media, smb, style, transfer
+from . import archive, media, smb, style, transfer
 from .dialogs import ArchiveDialog, Task, confirm, reveal, warn
 from .library import normalized
 from .settings import ToggleCheck
@@ -337,6 +337,7 @@ class TransferDialog(QDialog):
         foot = layout(space=8)
         self.status_lbl = label("等待启动接收服务", "tiny")
         self.status_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.status_lbl.setWordWrap(True)
         foot.addWidget(self.status_lbl, 1)
         self.import_btn = button("导入并刷新图库", self.import_received, "refresh")
         self.archive_btn = button("按年月归档本次接收", self.archive_received, "archive")
@@ -554,7 +555,7 @@ class TransferDialog(QDialog):
             if dlg.result_info:
                 pref.write_text(dlg.result_info["target"], encoding="utf8")
                 self.libraryChanged.emit()
-                self.status_lbl.setText("本次接收已归档并校验")
+                self.status_lbl.setText(archive.result_summary(dlg.result_info))
             dlg.deleteLater()
 
     def import_received(self):
