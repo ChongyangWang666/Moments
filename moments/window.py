@@ -2,12 +2,12 @@ from collections import Counter
 from pathlib import Path
 import json
 import os
-from PySide6.QtCore import Qt,QTimer,QSize,QUrl
-from PySide6.QtGui import QAction,QActionGroup,QKeySequence,QShortcut
-from PySide6.QtWidgets import (QMainWindow,QWidget,QScrollArea,QStackedWidget,QApplication,
+from PySide6.QtCore import Qt,QEvent,QTimer,QSize,QUrl
+from PySide6.QtGui import QAction,QActionGroup,QColor,QKeySequence,QShortcut
+from PySide6.QtWidgets import (QMainWindow,QWidget,QFrame,QGraphicsDropShadowEffect,QScrollArea,QStackedWidget,QApplication,
     QLineEdit,QSlider,QMenu,QFileDialog,QInputDialog,QMessageBox,QProgressBar,QSizePolicy,QDialog,QButtonGroup)
 
-from . import VERSION,archive,geocoder,smb,style
+from . import VERSION,archive,geocoder,icloud,smb,style
 from .archive_center import ArchiveCenter
 from .style import layout,panel,button,label,line,nav_separator,NavRow,BrandMark,icon,WelcomeArt,FilterBox
 from .timeline import Timeline
@@ -19,6 +19,176 @@ from .smb_dialog import SmbTransferDialog
 from .transfer_dialog import TransferChoiceDialog,TransferDialog
 from .settings import SettingsDialog,load_settings
 from .viewer import Viewer
+
+
+class ImportRow(QFrame):
+    """Single clickable card row inside the floating Import popup."""
+
+    def __init__(self, glyph, title, subtitle, callback, parent=None):
+        super().__init__(parent)
+        self._glyph = glyph
+        self._callback = callback
+        self._active = False
+        self._badge_text = ""
+        self.setFixedHeight(62)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAttribute(Qt.WA_Hover, True)
+        self.setObjectName("importRow")
+        row = layout(self, False, 12, (12, 0, 12, 0))
+        self.icon_lbl = label("")
+        self.icon_lbl.setFixedSize(21, 21)
+        self.icon_lbl.setAlignment(Qt.AlignCenter)
+        self.icon_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
+        row.addWidget(self.icon_lbl)
+        tcol = layout(None, True, 1, (0, 0, 0, 0))
+        tcol.addStretch(1)
+        title_line = layout(None, False, 6, (0, 0, 0, 0))
+        self.title_lbl = label(title)
+        self.title_lbl.setFont(style.font(15, bold=True))
+        self.title_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
+        title_line.addWidget(self.title_lbl)
+        self.badge_lbl = label("")
+        self.badge_lbl.setFont(style.font(11, bold=True))
+        self.badge_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.badge_lbl.hide()
+        title_line.addWidget(self.badge_lbl)
+        title_line.addStretch(1)
+        tcol.addLayout(title_line)
+        self.sub_lbl = label(subtitle)
+        self.sub_lbl.setFont(style.font(13))
+        self.sub_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
+        tcol.addWidget(self.sub_lbl)
+        tcol.addStretch(1)
+        row.addLayout(tcol, 1)
+        self.refresh_style()
+
+    def set_active(self, active: bool):
+        if self._active != active:
+            self._active = active
+            self.refresh_style()
+
+    def set_badge(self, text: str):
+        self._badge_text = text
+        self.badge_lbl.setText(text)
+        self.badge_lbl.setVisible(bool(text))
+        self.refresh_style()
+
+    def refresh_style(self):
+        t = style.palette()
+        bg = t["menu_selected"] if self._active else "transparent"
+        ic_color = t["accent_text"] if self._active else t["muted"]
+        title_color = t["ink"]
+        sub_color = t["muted"]
+        self.setStyleSheet(f"QFrame#importRow{{background:{bg};border-radius:8px;border:none;}}")
+        self.icon_lbl.setPixmap(icon(self._glyph, ic_color).pixmap(21, 21))
+        self.title_lbl.setStyleSheet(f"color:{title_color};background:transparent;")
+        self.sub_lbl.setStyleSheet(f"color:{sub_color};background:transparent;")
+        if self._badge_text:
+            self.badge_lbl.setStyleSheet(
+                f"color:{t['note_fg']};background:{t['note_bg']};border-radius:5px;padding:1px 6px;"
+            )
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self.rect().contains(event.pos()):
+            self._callback()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
+class ImportPopup(QFrame):
+    """Floating 282×207 rounded card anchored below the top-right Import button."""
+
+    def __init__(self, parent, on_folder, on_transfer, on_icloud, on_closed):
+        super().__init__(parent)
+        self._on_closed = on_closed
+        self._active_idx = -1
+        self.setObjectName("importPopup")
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setFixedSize(282, 207)
+        shadow = QGraphicsDropShadowEffect(self)
+        shadow.setBlurRadius(24)
+        shadow.setOffset(0, 6)
+        self._shadow = shadow
+        self.setGraphicsEffect(shadow)
+        col = layout(self, True, 2, (7, 7, 7, 7))
+        self.rows = [
+            ImportRow("folder", "添加文件夹", "建立索引，原片保留在原处", lambda: self._trigger(on_folder), self),
+            ImportRow("phone", "手机传图", "扫码上传或通过 SMB 共享传入", lambda: self._trigger(on_transfer), self),
+            ImportRow("cloud", "iCloud 照片", "盘点、分批下载与复查", lambda: self._trigger(on_icloud), self),
+        ]
+        for i, r in enumerate(self.rows):
+            r.installEventFilter(self)
+            r.setProperty("rowIndex", i)
+            col.addWidget(r)
+        self.hide()
+        self.refresh_theme()
+
+    def _trigger(self, fn):
+        self.close_popup(restore_focus=False)
+        fn()
+
+    def set_alerts(self, *, smb_pending: bool = False, icloud_pending: bool = False):
+        self.rows[1].set_badge("待清理" if smb_pending else "")
+        self.rows[2].set_badge("待复查" if icloud_pending else "")
+
+    def set_active_row(self, idx: int):
+        self._active_idx = idx
+        for i, r in enumerate(self.rows):
+            r.set_active(i == idx)
+
+    def refresh_theme(self):
+        t = style.palette()
+        self.setStyleSheet(
+            f"QFrame#importPopup{{background:{t['surface']};border:1px solid {t['border']};border-radius:13px;}}"
+        )
+        self._shadow.setColor(QColor(0, 0, 0, 120) if t["dark"] else QColor(20, 46, 81, 42))
+        for r in self.rows:
+            r.refresh_style()
+
+    def open_at(self, anchor_btn: QWidget, host: QWidget):
+        bot_right = anchor_btn.mapTo(host, anchor_btn.rect().bottomRight())
+        x = max(8, min(host.width() - 20 - self.width(), host.width() - 20 - self.width()))
+        y = bot_right.y() + 8
+        if y + self.height() > host.height() - 8:
+            y = max(8, host.height() - self.height() - 8)
+        self.move(x, y)
+        self.set_active_row(-1)
+        self.refresh_theme()
+        self.show()
+        self.raise_()
+        self.setFocus()
+
+    def close_popup(self, restore_focus: bool = True):
+        if self.isVisible():
+            self.hide()
+            self.set_active_row(-1)
+            self._on_closed(restore_focus)
+
+    def eventFilter(self, obj, event):
+        if obj in self.rows:
+            if event.type() == QEvent.Enter:
+                self.set_active_row(int(obj.property("rowIndex")))
+            elif event.type() == QEvent.Leave:
+                self.set_active_row(-1)
+        return super().eventFilter(obj, event)
+
+    def keyPressEvent(self, event):
+        key = event.key()
+        if key == Qt.Key_Escape:
+            self.close_popup(restore_focus=True)
+            return
+        if key == Qt.Key_Down:
+            self.set_active_row(0 if self._active_idx < 0 else (self._active_idx + 1) % len(self.rows))
+            return
+        if key == Qt.Key_Up:
+            self.set_active_row(len(self.rows) - 1 if self._active_idx < 0 else (self._active_idx - 1) % len(self.rows))
+            return
+        if key in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
+            idx = self._active_idx if 0 <= self._active_idx < len(self.rows) else 0
+            self.rows[idx]._callback()
+            return
+        super().keyPressEvent(event)
 
 
 class Window(QMainWindow):
@@ -128,12 +298,12 @@ class Window(QMainWindow):
         self.filter_btn=button("筛选",None,"options","filterToggle","排序、来源、状态和日期跳转")
         self.filter_btn.setCheckable(True)
         top.addWidget(self.filter_btn)
-        self.add_btn=button("导入",None,"plus","primary","添加文件夹、手机传图或 iCloud 盘点")
-        self.import_menu=QMenu(self)
-        self.import_menu.addAction("添加文件夹…\tCtrl+O",self.choose)
-        self.import_menu.addAction("手机传图…",self.open_transfer)
-        self.import_menu.addAction("iCloud 盘点…",self.open_icloud)
-        self.add_btn.setMenu(self.import_menu)
+        self.add_btn=button("导入",self.toggle_import_popup,"plus","primary","添加文件夹、手机传图或 iCloud 照片")
+        self.import_dot=QFrame(self.add_btn)
+        self.import_dot.setFixedSize(9,9)
+        self.import_dot.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.import_dot.hide()
+        self.import_popup=ImportPopup(self,lambda:self.choose(),lambda:self.open_transfer(),lambda:self.open_icloud(),self._on_import_popup_closed)
         top.addWidget(self.add_btn)
         top.addWidget(button("",self.more,"more","flat","更多操作"))
         body.addLayout(top)
@@ -255,7 +425,7 @@ class Window(QMainWindow):
         self.start=button("添加照片文件夹",self.choose,"folder","primary","支持拖入多个本地文件夹 · 仅建立索引")
         self.start.setMinimumSize(196,43)
         center.addWidget(self.start,0,Qt.AlignCenter)
-        center.addWidget(label("或拖入文件夹。只建立索引，原片留在原处。","muted"),0,Qt.AlignCenter)
+        center.addWidget(label("或拖入文件夹。只建立索引，原片留在原处。\n手机传图或 iCloud 照片请点击右上角“导入”。","muted"),0,Qt.AlignCenter)
         center.addStretch(2)
         self.stack.addWidget(self.welcome)
         self.tip=label("","muted")
@@ -283,7 +453,8 @@ class Window(QMainWindow):
         right.addWidget(status)
         self.short=[]
         for seq,fn in [("F5",self.scan),("Ctrl+F",self.search.setFocus),("Ctrl+O",self.choose),
-                       ("Ctrl+,",self.open_settings),("Ctrl+Z",self.undo),("Ctrl+A",self.all_btn.click),("Esc",lambda:self.grid.select(set()))]:
+                       ("Ctrl+,",self.open_settings),("Ctrl+Z",self.undo),("Ctrl+A",self.all_btn.click),
+                       ("Esc",lambda:self.import_popup.close_popup(True) if self.import_popup.isVisible() else self.grid.select(set()))]:
             key=QShortcut(QKeySequence(seq),self)
             key.activated.connect(fn)
             self.short.append(key)
@@ -294,8 +465,9 @@ class Window(QMainWindow):
         self.poll=QTimer(self)
         self.poll.setInterval(3800)
         self.poll.timeout.connect(self.interim)
+        self.refresh_import_alerts()
         if smb.load_session(self.catalog.folder) is not None:
-            self.status.setText("检测到上次未关闭的临时 SMB 共享，请点击“手机传图”一键清理。")
+            self.status.setText("检测到上次未关闭的临时 SMB 共享，请点击“导入 → 手机传图”一键清理。")
         if self.sources:
             self.startup_refresh=True
             self.stack.setCurrentWidget(self.tip)
@@ -432,6 +604,71 @@ class Window(QMainWindow):
         dlg.exec()
         dlg.deleteLater()
 
+    def toggle_import_popup(self):
+        if self.busy():
+            return
+        if self.import_popup.isVisible():
+            self.import_popup.close_popup(restore_focus=True)
+            return
+        self.refresh_import_alerts()
+        QApplication.instance().installEventFilter(self)
+        self.import_popup.open_at(self.add_btn,self)
+
+    def _on_import_popup_closed(self,restore_focus):
+        app=QApplication.instance()
+        if app:
+            app.removeEventFilter(self)
+        if restore_focus:
+            self.add_btn.setFocus()
+
+    def eventFilter(self,obj,event):
+        if self.import_popup.isVisible() and event.type()==QEvent.MouseButtonPress:
+            gp=event.globalPosition().toPoint() if hasattr(event,"globalPosition") else event.globalPos()
+            lp_pop=self.import_popup.mapFromGlobal(gp)
+            lp_btn=self.add_btn.mapFromGlobal(gp)
+            if not self.import_popup.rect().contains(lp_pop) and not self.add_btn.rect().contains(lp_btn):
+                self.import_popup.close_popup(restore_focus=False)
+        return super().eventFilter(obj,event)
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        if hasattr(self,"import_popup") and self.import_popup.isVisible():
+            self.import_popup.open_at(self.add_btn,self)
+        if hasattr(self,"import_dot"):
+            self._place_import_dot()
+
+    def _place_import_dot(self):
+        self.import_dot.move(max(0,self.add_btn.width()-11),3)
+
+    def refresh_import_alerts(self):
+        smb_pending=smb.load_session(self.catalog.folder) is not None
+        icloud_pending=False
+        try:
+            icloud_pending=any(b.get("status")!="done" for b in icloud.list_batches(self.catalog))
+        except Exception:
+            icloud_pending=False
+        self.import_popup.set_alerts(smb_pending=smb_pending,icloud_pending=icloud_pending)
+        tips=[]
+        if smb_pending:
+            tips.append("待清理临时 SMB 共享")
+        if icloud_pending:
+            tips.append("待复查未完成的 iCloud 下载批次")
+        if tips:
+            t=style.palette()
+            self.import_dot.setStyleSheet(
+                f"background:{t['note_fg']};border:1.5px solid {t['accent']};border-radius:4px;"
+            )
+            self._place_import_dot()
+            self.import_dot.show()
+            msg="导入（"+"；".join(tips)+"）"
+            self.add_btn.setToolTip(msg)
+            self.add_btn.setAccessibleName(msg)
+        else:
+            self.import_dot.hide()
+            msg="添加文件夹、手机传图或 iCloud 照片"
+            self.add_btn.setToolTip(msg)
+            self.add_btn.setAccessibleName(msg)
+
     def open_icloud(self):
         if self.busy():
             return
@@ -440,6 +677,7 @@ class Window(QMainWindow):
         dlg.openBatchRequested.connect(self.open_archive_batch)
         dlg.exec()
         dlg.deleteLater()
+        self.refresh_import_alerts()
 
     def open_transfer(self):
         if self.busy():
@@ -449,6 +687,7 @@ class Window(QMainWindow):
         choice=picker.choice
         picker.deleteLater()
         if not ok or not choice:
+            self.refresh_import_alerts()
             return
         if choice=="smb":
             dlg=SmbTransferDialog(self,self.catalog)
@@ -458,6 +697,7 @@ class Window(QMainWindow):
         dlg.openBatchRequested.connect(self.open_archive_batch)
         dlg.exec()
         dlg.deleteLater()
+        self.refresh_import_alerts()
 
     def open_archive_batch(self,batch_id):
         self.navigate("archive_center")
@@ -490,6 +730,7 @@ class Window(QMainWindow):
     def _on_icloud_library_changed(self):
         self.update_sources()
         self.reload()
+        self.refresh_import_alerts()
 
     def apply_settings(self,new_settings):
         old_theme=self.settings.get("theme")
@@ -504,6 +745,8 @@ class Window(QMainWindow):
             self.search_action.setIcon(icon("search",style.MUTED))
             self.grid.refresh_theme()
             self.archive_center.refresh_theme()
+            self.import_popup.refresh_theme()
+            self.refresh_import_alerts()
             for dlg in self.findChildren(SettingsDialog):
                 dlg.refresh_theme()
             for dlg in self.findChildren(ICloudDialog):
@@ -1043,8 +1286,6 @@ class Window(QMainWindow):
         menu=QMenu(self)
         menu.addAction("归档…",self.archive).setEnabled(bool(self.grid.data or self.grid.selected) and self.tab!="missing" and not self.job)
         menu.addAction("设置…\tCtrl+,",self.open_settings)
-        menu.addAction("iCloud 盘点与分批下载…",self.open_icloud)
-        menu.addAction("手机传图（无线导入）…",self.open_transfer)
         menu.addSeparator()
         menu.addAction("管理照片来源",self.manage)
         menu.addAction("撤销上次校时",self.undo)
@@ -1125,7 +1366,7 @@ class Window(QMainWindow):
 
     def show_help(self):
         QMessageBox.information(self,"使用帮助  ·  "+VERSION,
-            "1   点击“导入”或拖入本地文件夹。iCloud 网页原片请先下载并解压。外接盘变动后按 F5 刷新。\n\n"
+            "1   点击右上角“导入”可选择“添加文件夹”、“手机传图”或“iCloud 照片”，也可直接拖入本地文件夹。iCloud 网页原片请先下载并解压。外接盘变动后按 F5 刷新。\n\n"
             "2   双击打开。滚轮或左右键翻页，Ctrl + 滚轮缩放，长按照片或按住空格播放实况，F 收藏，Delete 确认删除（Enter 确认，Esc 取消），F11 全屏，Esc 返回。\n\n"
             "3   单击选中，Ctrl 多选，Shift 连选，“全选当前范围”/ Ctrl+A 再次点击可取消全选，Esc 清空。切换左侧视图自动重置筛选（保留排序、分组与缩放）。“全部项目”等视图可通过“筛选 → 全部状态”筛选在线或离线；“待整理”排除纯离线项，支持按问题类型筛选。选中后可在选择栏点击“更多 → 删除”、右键或按 Delete 批量移入回收站。右键看详情、校时、管理实况。选中一张照片和一个视频可手动配对。按 Ctrl+, 打开设置切换配色与解码方式。\n\n"
             "4   按年月归档默认使用已选项目，未选择时使用当前筛选结果。预览后确认才复制。日期未知、实况缺件默认暂缓。\n\n"
@@ -1133,6 +1374,8 @@ class Window(QMainWindow):
             "图库记录和缓存保存在本机。iCloud 盘点不登录 Apple 账户，仅读取本机可见目录状态。")
 
     def closeEvent(self,event):
+        if hasattr(self,"import_popup") and self.import_popup.isVisible():
+            self.import_popup.close_popup(restore_focus=False)
         if self.job or self.loading or self.geocoding or self.archive_center.is_busy():
             if self.geocoding:
                 self.geocoding.control.cancel.set()
