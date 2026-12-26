@@ -9,7 +9,7 @@ from PySide6.QtCore import (Qt,QThread,Signal,QDateTime,QAbstractTableModel,QMod
 from PySide6.QtGui import QDesktopServices,QColor
 from PySide6.QtWidgets import (QDialog,QProgressBar,QFileDialog,QLineEdit,QPushButton,QComboBox,
     QTableView,QAbstractItemView,QHeaderView,QCheckBox,QMessageBox,QListWidget,QListWidgetItem,
-    QDateTimeEdit,QSpinBox,QFormLayout,QLabel,QSizePolicy)
+    QDateTimeEdit,QSpinBox,QFormLayout,QLabel,QSizePolicy,QProgressDialog)
 
 from . import media,archive,style
 from .library import Control,Stopped
@@ -62,6 +62,28 @@ def progress(bar,done,total):
     bar.setRange(0,1000 if total else 0)
     if total:
         bar.setValue(min(1000,round(done/total*1000)))
+
+
+def run_check(parent,title,func):
+    """Run a cancellable file check without blocking Qt's event loop."""
+    check=QProgressDialog("正在核对文件…","取消",0,0,parent)
+    check.setWindowTitle(title)
+    check.setMinimumDuration(0)
+    check.setAutoClose(False)
+    job=Task(parent,func)
+    job.progress.connect(lambda message,done,total:check.setLabelText(message))
+    check.canceled.connect(job.control.cancel.set)
+    job.finished.connect(check.accept)
+    job.start()
+    check.exec()
+    if job.isRunning():
+        job.control.cancel.set()
+        job.wait()
+    job.deleteLater()
+    check.deleteLater()
+    if job.error:
+        warn(parent,job.error)
+    return not job.error and not job.stopped,job.result
 
 
 class SourceDialog(QDialog):
@@ -156,7 +178,11 @@ class SourceDialog(QDialog):
     def relocate(self):
         path=QFileDialog.getExistingDirectory(self,"选择同一来源的新位置")
         if path and confirm(self,"重新定位","仅用于移动硬盘换盘符或目录整体搬迁。确认是相同内容的新位置吗？"):
-            self.change(relocate=path)
+            sid=self.current()["id"]
+            ok,_=run_check(self,"核对新位置",lambda ctl:self.catalog.edit_source(sid,relocate=path,control=ctl))
+            if ok:
+                self.dirty=True
+                self.populate(sid)
 
     def ignore(self):
         src=self.current()

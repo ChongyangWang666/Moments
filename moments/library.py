@@ -31,6 +31,23 @@ def identity(st):
     return f"{st.st_dev}:{st.st_ino}:{getattr(st,'st_birthtime_ns',0)}"
 
 
+def verified_digest(path, check=lambda: None, *, size=None, modified=None, ident=""):
+    """Hash an ordinary local file, rejecting changes before or during the read."""
+    before = media.local_stat(path)
+    if (not stat.S_ISREG(before.st_mode) or
+            (size is not None and before.st_size != size) or
+            (modified is not None and before.st_mtime_ns != modified) or
+            (ident and identity(before) != ident) or
+            getattr(before, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise OSError(f"文件已改变或不是普通本地文件：{path}")
+    sha = media.digest(path, check)
+    after = media.local_stat(path)
+    if (before.st_size, before.st_mtime_ns, identity(before)) != (
+            after.st_size, after.st_mtime_ns, identity(after)):
+        raise OSError(f"校验期间文件已变化：{path}")
+    return sha
+
+
 class Stopped(Exception):
     pass
 
@@ -401,7 +418,7 @@ class Catalog:
                        (str(root), normalized(root)))
             return db.execute("SELECT id FROM sources WHERE key=?", (normalized(root),)).fetchone()[0]
 
-    def edit_source(self, sid, *, enabled=None, exclude=None, relocate=None):
+    def edit_source(self, sid, *, enabled=None, exclude=None, relocate=None, control=None):
         with self.db() as db:
             saved = db.execute("SELECT * FROM sources WHERE id=?", (sid,)).fetchone()
             if enabled is not None:
@@ -417,10 +434,36 @@ class Catalog:
                     return
                 if any(within(root, s["root"]) or within(s["root"], root) for s in self.sources() if s["id"] != sid):
                     raise ValueError("目标与其他来源重叠")
-                for row in db.execute("SELECT id,path FROM files WHERE source=?", (sid,)).fetchall():
+                control = control or Control()
+                rows = db.execute("SELECT id,path,ident,size,modified,sha,trashed,missing FROM files WHERE source=?", (sid,)).fetchall()
+                changes = []
+                for index, row in enumerate(rows):
+                    control.check()
+                    control.progress(f"核对新位置  ·  {index+1:,} / {len(rows):,}", index, len(rows))
                     path = root/Path(row["path"]).relative_to(old)
-                    db.execute("UPDATE files SET key=?,path=?,available=0 WHERE id=?",
-                               (normalized(path), str(path), row["id"]))
+                    ident, sha = row["ident"], row["sha"]
+                    if not row["trashed"] and (not row["missing"] or path.is_file()):
+                        try:
+                            if path.resolve(strict=True) != path:
+                                raise OSError("路径包含链接")
+                            st = media.local_stat(path)
+                            if not stat.S_ISREG(st.st_mode):
+                                raise OSError("不是普通文件")
+                            new_id = identity(st)
+                            if (not ident or new_id != ident or
+                                    (st.st_size, st.st_mtime_ns) != (row["size"], row["modified"])):
+                                expected = sha or verified_digest(
+                                    row["path"], control.check, size=row["size"],
+                                    modified=row["modified"], ident=ident)
+                                sha = verified_digest(path, control.check, size=row["size"], ident=new_id)
+                                if sha != expected:
+                                    raise OSError("文件内容不同")
+                            ident = new_id
+                        except OSError as exc:
+                            raise ValueError(f"无法确认同一文件，已保留原位置和整理记录。请连接原盘后重试。\n{path}\n{exc}") from exc
+                    changes.append((normalized(path), str(path), ident, sha, row["id"]))
+                control.check()
+                db.executemany("UPDATE files SET key=?,path=?,ident=?,sha=?,available=0 WHERE id=?", changes)
                 db.execute("UPDATE sources SET root=?,key=?,volume='',status='待刷新' WHERE id=?", (str(root), normalized(root), sid))
 
     def all_items(self):
