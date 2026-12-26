@@ -100,6 +100,9 @@ def ensure_schema(db):
     if "import_seq" not in file_cols:
         db.execute("ALTER TABLE files ADD COLUMN import_seq INTEGER DEFAULT 0")
     db.execute("CREATE INDEX IF NOT EXISTS file_import_seq ON files(import_seq)")
+    target_cols = {r[1] for r in db.execute("PRAGMA table_info(archive_targets)")}
+    if "active" not in target_cols:
+        db.execute("ALTER TABLE archive_targets ADD COLUMN active INTEGER DEFAULT 1")
 
     # Backfill existing rows deterministically so pre-0.4 libraries have a stable import order.
     max_seq = db.execute("SELECT COALESCE(MAX(import_seq), 0) FROM files").fetchone()[0]
@@ -313,9 +316,12 @@ def scope_items(catalog: Catalog, items: list[Item] | None = None, source_id: in
     return scoped
 
 
-def list_targets(catalog: Catalog) -> list[dict]:
+def list_targets(catalog: Catalog, include_retired: bool = False) -> list[dict]:
     with catalog.db() as db:
-        return [dict(r) for r in db.execute("SELECT * FROM archive_targets ORDER BY id")]
+        sql = "SELECT * FROM archive_targets ORDER BY id" if include_retired else (
+            "SELECT * FROM archive_targets WHERE COALESCE(active, 1)=1 ORDER BY id"
+        )
+        return [dict(r) for r in db.execute(sql)]
 
 
 def get_target(catalog: Catalog, target_path_or_id) -> dict | None:
@@ -324,7 +330,8 @@ def get_target(catalog: Catalog, target_path_or_id) -> dict | None:
             row = db.execute("SELECT * FROM archive_targets WHERE id=?", (target_path_or_id,)).fetchone()
         else:
             row = db.execute(
-                "SELECT * FROM archive_targets WHERE root_key=? OR uid=?",
+                "SELECT * FROM archive_targets WHERE (root_key=? AND COALESCE(active, 1)=1) OR uid=? "
+                "ORDER BY COALESCE(active, 1) DESC, id DESC",
                 (normalized(str(target_path_or_id)), str(target_path_or_id)),
             ).fetchone()
         return dict(row) if row else None
@@ -353,16 +360,18 @@ def ensure_target(catalog: Catalog, path, *, label: str = "", volume_fn=None, co
         except OSError:
             info = {}
     with catalog.db() as db:
-        row = db.execute("SELECT * FROM archive_targets WHERE root_key=?", (rkey,)).fetchone()
+        row = db.execute(
+            "SELECT * FROM archive_targets WHERE root_key=? AND COALESCE(active, 1)=1", (rkey,)
+        ).fetchone()
         if row is None:
             uid = uuid4().hex
             display_label = label or info.get("label") or Path(raw).name or raw
             db.execute(
-                "INSERT INTO archive_targets(uid, root, root_key, volume, volume_serial, dir_ident, label, confirmed) "
-                "VALUES(?,?,?,?,?,?,?,1)",
+                "INSERT INTO archive_targets(uid, root, root_key, volume, volume_serial, dir_ident, label, confirmed, active) "
+                "VALUES(?,?,?,?,?,?,?,1,1)",
                 (uid, raw, rkey, info.get("dev", ""), info.get("serial", ""), info.get("dir_ident", ""), display_label),
             )
-            row = db.execute("SELECT * FROM archive_targets WHERE root_key=?", (rkey,)).fetchone()
+            row = db.execute("SELECT * FROM archive_targets WHERE uid=?", (uid,)).fetchone()
             return dict(row)
         row_d = dict(row)
         if info:
@@ -373,6 +382,24 @@ def ensure_target(catalog: Catalog, path, *, label: str = "", volume_fn=None, co
                     "last_note='同盘符换卷或目录已被替换，请重新确认并复查' WHERE id=?",
                     (row_d["id"],),
                 )
+            elif changed and confirm_identity:
+                # A06: Never transfer old cursors, snapshots, or retryable batches to a replaced disk/dir.
+                # Retire the old identity (preserving its history) and create a fresh target row.
+                retired_key = f"{rkey}#retired:{row_d['uid']}"
+                db.execute(
+                    "UPDATE archive_targets SET root_key=?, confirmed=0, active=0, last_status='retired', "
+                    "last_note='目录或卷已替换，原身份历史已保留供查阅' WHERE id=?",
+                    (retired_key, row_d["id"]),
+                )
+                uid = uuid4().hex
+                display_label = label or info.get("label") or Path(raw).name or raw
+                db.execute(
+                    "INSERT INTO archive_targets(uid, root, root_key, volume, volume_serial, dir_ident, label, confirmed, active, last_note) "
+                    "VALUES(?,?,?,?,?,?,?,1,1,'已确认为新目标身份，请先完成全范围归档')",
+                    (uid, raw, rkey, info.get("dev", ""), info.get("serial", ""), info.get("dir_ident", ""), display_label),
+                )
+                row = db.execute("SELECT * FROM archive_targets WHERE uid=?", (uid,)).fetchone()
+                return dict(row)
             elif confirm_identity or (not row_d["volume"] and not row_d["volume_serial"] and not row_d["dir_ident"]):
                 db.execute(
                     "UPDATE archive_targets SET root=?, volume=?, volume_serial=?, dir_ident=?, confirmed=1, "
@@ -402,27 +429,87 @@ def target_cursor(catalog: Catalog, target_id: int, source_id: int) -> dict | No
         return dict(row) if row else None
 
 
-def scope_cursor(catalog: Catalog, target_id: int, source_ids: list[int] | set[int]) -> tuple[bool, int]:
-    """Return (has_baseline, effective_seq) for the given target and ordinary sources.
+def is_cursor_reliable(catalog: Catalog, cursor_row: dict | None) -> bool:
+    """Verify a cursor's linked batch actually proved full-scope completion."""
+    if not cursor_row:
+        return False
+    bid = cursor_row.get("batch_id") or ""
+    if not bid:
+        return False
+    with catalog.db() as db:
+        has_tbl = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='archive_batches'"
+        ).fetchone()
+        if not has_tbl:
+            return False
+        b = db.execute("SELECT * FROM archive_batches WHERE batch_id=?", (bid,)).fetchone()
+    if not b:
+        return False
+    return bool(
+        b["status"] == "completed"
+        and b["full_scope"] == 1
+        and b["failed_count"] == 0
+        and b["partial_count"] == 0
+        and b["pending_count"] == 0
+        and b["unexecuted_count"] == 0
+        and not (b["scan_warning"] or "")
+    )
 
-    If any included source has never completed a full-scope archive to this target,
-    has_baseline is False so the UI guides the user to run 预览全部 first.
-    """
+
+def scope_cursors_map(
+    catalog: Catalog, target_id: int, source_ids: list[int] | set[int]
+) -> tuple[bool, dict[int, int], list[int], list[int]]:
+    """Return (all_ready, per_source_seq, missing_source_ids, unreliable_source_ids)."""
     ids = sorted(set(source_ids))
     if not ids:
-        return False, 0
+        return False, {}, [], []
     with catalog.db() as db:
         rows = {
-            r["source_id"]: r["last_import_seq"]
+            r["source_id"]: dict(r)
             for r in db.execute(
-                f"SELECT source_id, last_import_seq FROM archive_cursors WHERE target_id=? "
+                f"SELECT * FROM archive_cursors WHERE target_id=? "
                 f"AND source_id IN ({','.join('?' for _ in ids)})",
                 (target_id, *ids),
             )
         }
-    if not all(sid in rows for sid in ids):
+    per_source = {}
+    missing = []
+    unreliable = []
+    for sid in ids:
+        cr = rows.get(sid)
+        if cr is None:
+            missing.append(sid)
+        elif not is_cursor_reliable(catalog, cr):
+            unreliable.append(sid)
+        else:
+            per_source[sid] = int(cr["last_import_seq"])
+    return (not missing and not unreliable), per_source, missing, unreliable
+
+
+def scope_cursor(catalog: Catalog, target_id: int, source_ids: list[int] | set[int]) -> tuple[bool, int]:
+    """Return (has_baseline, min_seq_summary) for compatibility; use scope_cursors_map for exact filtering."""
+    ok, per_source, _, _ = scope_cursors_map(catalog, target_id, source_ids)
+    if not ok or not per_source:
         return False, 0
-    return True, min(rows[sid] for sid in ids)
+    return True, min(per_source.values())
+
+
+def item_is_new_for_cursors(item: Item, per_source_cursors: dict[int, int]) -> bool:
+    """Compare each source against its OWN cursor, then deduplicate by item content.
+
+    An item already covered by ANY source's baseline (duplicate copy or old Live Photo
+    whose MOV arrives later) is not counted as new.
+    """
+    relevant = [
+        f for f in item.files
+        if f.source in per_source_cursors and f.import_seq > 0
+    ]
+    if not relevant:
+        return False
+    # If any copy in any included source was already <= that source's cursor, it is NOT new.
+    if any(f.import_seq <= per_source_cursors[f.source] for f in relevant):
+        return False
+    return True
 
 
 def advance_cursors(catalog: Catalog, target_id: int, source_ids: list[int] | set[int],

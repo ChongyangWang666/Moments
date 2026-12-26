@@ -821,20 +821,28 @@ def prepare_for_mode(
     )
 
     if mode == MODE_SINCE_LAST:
-        has_base, cursor_seq = archive_status.scope_cursor(catalog, target_row["id"], ord_ids)
+        has_base, per_src_cursors, missing_sids, unreliable_sids = archive_status.scope_cursors_map(
+            catalog, target_row["id"], ord_ids
+        )
         if not has_base:
+            src_names = {s["id"]: (Path(s["root"]).name or s["root"]) for s in catalog.sources(False)}
+            parts = []
+            if missing_sids:
+                parts.append("缺少全量起点：" + "、".join(src_names.get(i, f"#{i}") for i in missing_sids))
+            if unreliable_sids:
+                parts.append("起点不可靠需重建：" + "、".join(src_names.get(i, f"#{i}") for i in unreliable_sids))
+            msg = "尚未完成首次全范围归档" + (f"（{'；'.join(parts)}）" if parts else "")
             plan = Plan(
                 safe_folder(catalog, target), [],
                 mode=MODE_SINCE_LAST, entry_point=entry_point,
                 source_ids=ord_ids, cutoff_seq=cutoff_seq, full_scope=False,
                 target_id=target_row["id"], target_uid=target_row["uid"],
                 target_volume=target_row["volume"], target_volume_serial=target_row["volume_serial"],
-                has_baseline=False, empty_message="尚未完成首次全范围归档",
+                has_baseline=False, empty_message=msg,
                 selection_mode=eff_sel_mode,
             )
             return plan
-        ord_set = set(ord_ids)
-        new_items = [it for it in scoped if archive_status.item_import_seq(it, ord_set) > cursor_seq]
+        new_items = [it for it in scoped if archive_status.item_is_new_for_cursors(it, per_src_cursors)]
         incomplete = sum(
             b["failed_count"] + b["unexecuted_count"] + b["pending_count"]
             for b in archive_history.list_batches(catalog, target_id=target_row["id"])
@@ -844,10 +852,12 @@ def prepare_for_mode(
             prefix=prefix, unknown=unknown, partial=partial, allow_group_rename=allow_group_rename,
             mode=MODE_SINCE_LAST, entry_point=entry_point, source_ids=ord_ids,
             cutoff_seq=cutoff_seq, full_scope=is_full, volume_fn=volume_fn,
-            selection_mode=eff_sel_mode, cursor_seq_at_preview=cursor_seq,
+            selection_mode=eff_sel_mode,
+            cursor_seq_at_preview=min(per_src_cursors.values()) if per_src_cursors else 0,
             expected_keys=[archive_status.item_key(it) for it in new_items],
             filter_summary=filter_summary,
         )
+        plan.options["per_source_cursors"] = {str(k): v for k, v in per_src_cursors.items()}
         plan.incomplete_count = incomplete
         if not new_items:
             plan.empty_message = "没有新导入的项目"
@@ -1253,13 +1263,22 @@ def _can_advance_cursor(catalog: Catalog, plan: Plan, target_row: dict, result: 
             if archive_status.item_import_seq(it, plan_sids) <= cutoff
         ]
     else:
-        base_seq = int(getattr(plan, "cursor_seq_at_preview", 0) or 0)
-        has_base, cur_seq = archive_status.scope_cursor(catalog, target_row["id"], plan_sids)
-        if not has_base or cur_seq != base_seq:
+        ok, per_src, _, _ = archive_status.scope_cursors_map(catalog, target_row["id"], plan_sids)
+        if not ok:
             return False
+        saved_per_src = (getattr(plan, "options", {}) or {}).get("per_source_cursors")
+        if saved_per_src:
+            expected_map = {int(k): int(v) for k, v in saved_per_src.items()}
+            if per_src != expected_map:
+                return False
+        else:
+            base_seq = int(getattr(plan, "cursor_seq_at_preview", 0) or 0)
+            if min(per_src.values()) != base_seq:
+                return False
         required_items = [
             it for it in all_scope
-            if base_seq < archive_status.item_import_seq(it, plan_sids) <= cutoff
+            if archive_status.item_is_new_for_cursors(it, per_src)
+            and archive_status.item_import_seq(it, plan_sids) <= cutoff
         ]
     for it in required_items:
         it_fids = {f.id for f in it.files if f.source in plan_sids}

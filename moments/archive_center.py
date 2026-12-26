@@ -701,11 +701,13 @@ class ArchiveCenter(QWidget):
         if not self.current_target_id or self.copying:
             return
         try:
-            astat.confirm_target(self.catalog, self.current_target_id)
+            new_row = astat.confirm_target(self.catalog, self.current_target_id)
         except Exception as exc:
             warn(self, exc)
             return
-        self._reload_targets(select_path=self.current_target_root)
+        self.current_target_id = new_row["id"]
+        self._reload_targets(select_path=new_row["root"])
+        self._load_current_snapshot()
         self.start_recheck()
 
     def _load_current_snapshot(self):
@@ -835,10 +837,11 @@ class ArchiveCenter(QWidget):
         if self.since_last_active and self.current_target_id:
             sid = int(self.source_box.currentData() or 0)
             ord_ids = sorted([sid] if sid else astat.ordinary_source_ids(self.catalog))
-            has_baseline, cursor_seq = astat.scope_cursor(self.catalog, self.current_target_id, ord_ids)
+            has_baseline, per_src, _, _ = astat.scope_cursors_map(self.catalog, self.current_target_id, ord_ids)
             if not has_baseline:
                 return [], False, 0
-            rows = [r for r in rows if r.get("import_seq", 0) > cursor_seq]
+            cursor_seq = min(per_src.values()) if per_src else 0
+            rows = [r for r in rows if astat.item_is_new_for_cursors(r["item"], per_src)]
         if self.status_filter:
             rows = [r for r in rows if r["status"] == self.status_filter]
         ex_want = self.exec_filter.currentData()
@@ -901,7 +904,17 @@ class ArchiveCenter(QWidget):
         elif not self.snapshot.get("confirmed", True):
             self._show_banner("检测到同盘符换盘或目录替换，请核实硬盘无误后重新确认并复查。", "重新确认目标", self.confirm_identity)
         elif self.since_last_active and not has_baseline:
-            self._show_banner("尚未完成首次全范围归档，无法计算新增项目。请先执行一次无筛选的“预览全部”。", "预览全部", self._preview_all_direct)
+            sid = int(self.source_box.currentData() or 0)
+            ord_ids = sorted([sid] if sid else astat.ordinary_source_ids(self.catalog))
+            _, _, missing_sids, unreliable_sids = astat.scope_cursors_map(self.catalog, self.current_target_id, ord_ids)
+            snames = {s["id"]: (Path(s["root"]).name or s["root"]) for s in self.catalog.sources(False)}
+            extra = []
+            if missing_sids:
+                extra.append("待建起点：" + "、".join(snames.get(i, f"#{i}") for i in missing_sids))
+            if unreliable_sids:
+                extra.append("起点不可靠需重建：" + "、".join(snames.get(i, f"#{i}") for i in unreliable_sids))
+            suffix = f"（{'；'.join(extra)}）" if extra else ""
+            self._show_banner(f"尚未完成首次全范围归档{suffix}。请先执行一次无筛选的“预览全部”。", "预览全部", self._preview_all_direct)
         elif self.since_last_active and visible_count == 0:
             self._show_banner("没有新导入的项目。", "查看历史未完成项", lambda: self.tabs.setCurrentIndex(1))
         elif self.snapshot.get("orphans"):
