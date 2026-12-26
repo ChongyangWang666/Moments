@@ -419,6 +419,10 @@ def theme(app: QApplication, name="sky"):
     QPushButton#primary:hover{{background:{t['accent_hover']};border-color:{t['accent_hover']}}}
     QPushButton#primary:disabled{{background:{t['primary_disabled_bg']};border-color:{t['primary_disabled_bg']};color:{t['primary_disabled_fg']}}}
     QPushButton#flat,QPushButton#nav{{background:transparent;border:1px solid transparent}}
+    QPushButton#typeFilter{{background:transparent;border:1px solid transparent;border-radius:6px;padding:3px 7px 3px 4px;min-height:21px;max-height:29px;font-size:14px;color:{t['text']}}}
+    QPushButton#typeFilter:hover,QPushButton#typeFilter:pressed{{background:{t['hover']};border-color:transparent}}
+    QPushButton#typeFilter:focus{{border:1px solid {t['focus_border']}}}
+    QPushButton#typeFilter::menu-indicator{{width:0px}}
     QPushButton#flat{{padding:5px 7px;color:{t['flat_fg']};font-size:14px}}
     QPushButton#flat:hover,QPushButton#nav:hover{{background:{t['nav_hover']}}}
     QPushButton#nav{{text-align:left;padding:0px;border-radius:8px;min-height:36px;max-height:36px}}

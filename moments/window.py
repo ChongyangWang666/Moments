@@ -3,7 +3,7 @@ from pathlib import Path
 import json
 import os
 from PySide6.QtCore import Qt,QTimer,QSize,QUrl
-from PySide6.QtGui import QAction,QKeySequence,QShortcut
+from PySide6.QtGui import QAction,QActionGroup,QKeySequence,QShortcut
 from PySide6.QtWidgets import (QMainWindow,QWidget,QScrollArea,QStackedWidget,QApplication,
     QLineEdit,QSlider,QMenu,QFileDialog,QInputDialog,QMessageBox,QProgressBar,QSizePolicy,QDialog,QButtonGroup)
 
@@ -42,6 +42,7 @@ class Window(QMainWindow):
         self.sources=[]
         self.labels=[]
         self.tab="all"
+        self.media_type=""
         self.nav={}
         self.need_refresh=False
         self.startup_refresh=False
@@ -171,6 +172,26 @@ class Window(QMainWindow):
         row.addWidget(button("重置",self.reset_filters,role="flat",tip="重置筛选、搜索和排序"))
         body.addWidget(self.filters)
         self.summary,strip=panel("",False,6,(3,0,0,0))
+        self.type_btn=button("全部类型",None,"","typeFilter","按媒体类型筛选当前视图")
+        self.type_btn.setFixedHeight(29)
+        self.type_btn.setLayoutDirection(Qt.RightToLeft)
+        self.type_btn.setIcon(icon("down",style.palette()["muted"]))
+        self.type_btn.setIconSize(QSize(14,14))
+        self.type_menu=QMenu(self)
+        self.type_group=QActionGroup(self)
+        self.type_group.setExclusive(True)
+        self.type_actions={}
+        for val,txt in (("","全部类型"),("photo","照片"),("live","实况照片"),("video","视频")):
+            act=QAction(txt,self)
+            act.setCheckable(True)
+            act.setData(val)
+            act.setChecked(val=="")
+            act.triggered.connect(lambda _=False,v=val:self.set_media_type(v))
+            self.type_group.addAction(act)
+            self.type_menu.addAction(act)
+            self.type_actions[val]=act
+        self.type_btn.setMenu(self.type_menu)
+        strip.addWidget(self.type_btn)
         self.count=label("","muted")
         strip.addWidget(self.count)
         strip.addSpacing(4)
@@ -295,9 +316,26 @@ class Window(QMainWindow):
         selector.setCurrentIndex(0)
         self.filter()
 
+    def set_media_type(self,value):
+        val=value if value in self.type_actions else ""
+        self.media_type=val
+        act=self.type_actions[val]
+        act.setChecked(True)
+        self.type_btn.setText(act.text()+" ")
+        self.type_btn.setIcon(icon("down",style.palette()["muted"]))
+        self.filter()
+
+    def _sync_type_btn(self):
+        act=self.type_actions.get(self.media_type,self.type_actions[""])
+        act.setChecked(True)
+        self.type_btn.setText(act.text()+" ")
+        self.type_btn.setIcon(icon("down",style.palette()["muted"]))
+
     def reset_filters(self):
         self.search.clear()
         self.timer.stop()
+        self.media_type=""
+        self._sync_type_btn()
         for selector in self.chips:
             selector.setCurrentIndex(0)
         self.filter()
@@ -430,8 +468,10 @@ class Window(QMainWindow):
         if not saved:
             self.navigate("all")
             return
-        tab,search_txt,src_idx,state_idx,issue_idx,scroll_val,anchor_val,selected_ids=saved
+        tab,media_type,search_txt,src_idx,state_idx,issue_idx,scroll_val,anchor_val,selected_ids=saved
         self.tab=tab
+        self.media_type=media_type
+        self._sync_type_btn()
         self.page_stack.setCurrentWidget(self.wall_page)
         self.mark_tab()
         self.search.blockSignals(True)
@@ -460,6 +500,7 @@ class Window(QMainWindow):
             style.refresh_icons(self)
             for row in self.findChildren(NavRow):
                 row.refresh_style()
+            self._sync_type_btn()
             self.search_action.setIcon(icon("search",style.MUTED))
             self.grid.refresh_theme()
             self.archive_center.refresh_theme()
@@ -479,6 +520,7 @@ class Window(QMainWindow):
             if self.tab!="archive_center":
                 self._saved_wall=(
                     self.tab,
+                    self.media_type,
                     self.search.text(),
                     self.source_filter.currentIndex(),
                     self.state_filter.currentIndex(),
@@ -497,6 +539,8 @@ class Window(QMainWindow):
         if "missing" in (tab,self.tab):
             self.grid.select(set())
         self.tab=tab
+        self.media_type=""
+        self._sync_type_btn()
         self.mark_tab()
         self.search.clear()
         self.timer.stop()
@@ -564,7 +608,7 @@ class Window(QMainWindow):
                 return False
             if self.tab not in ("missing","issue") and state=="offline" and it.available:
                 return False
-            if self.tab in ("photo","video","live") and it.kind!=self.tab:
+            if self.media_type and it.kind!=self.media_type:
                 return False
             if self.tab=="favorite" and not it.favorite:
                 return False
@@ -598,7 +642,7 @@ class Window(QMainWindow):
                 self.jump.addItem(date or "日期待确认",date)
         if unresolved and not self.geocoding:
             self.lookup_places(unresolved)
-        self.count.setText(f"{len(rows):,} 项"+(" · 匹配地点中" if unresolved else ""))
+        self.count.setText(f"·  {len(rows):,} 项"+(" · 匹配地点中" if unresolved else ""))
         empty=not self.sources and not self.items
         self.update_filter_bar(empty,by_import)
         self.search.setVisible(not empty)
@@ -1040,11 +1084,23 @@ class Window(QMainWindow):
         full_scope=(
             not self.grid.selected
             and self.tab=="all"
+            and not self.media_type
             and not self.search.text().strip()
             and not self.source_filter.currentData()
             and not self.state_filter.currentData()
             and not self.issue_filter.currentData()
         )
+        fs_parts=[]
+        if self.media_type:
+            fs_parts.append(f"type={self.media_type}")
+        if self.tab!="all":
+            fs_parts.append(f"tab={self.tab}")
+        if self.search.text().strip():
+            fs_parts.append(f"search={self.search.text().strip()}")
+        if self.state_filter.currentData():
+            fs_parts.append(f"state={self.state_filter.currentData()}")
+        if self.issue_filter.currentData():
+            fs_parts.append(f"issue={self.issue_filter.currentData()}")
         dlg=ArchiveDialog(
             self,self.catalog,items,
             "已选项目" if self.grid.selected else ("全部项目" if full_scope else "当前筛选范围"),path,
@@ -1053,6 +1109,7 @@ class Window(QMainWindow):
             source_id=int(self.source_filter.currentData() or 0),
             full_scope=full_scope,
             selection_mode=archive.SCOPE_FULL if full_scope else (archive.SCOPE_SELECTED if self.grid.selected else archive.SCOPE_FILTERED),
+            filter_summary=",".join(fs_parts),
         )
         dlg.exec()
         if dlg.result_info:
