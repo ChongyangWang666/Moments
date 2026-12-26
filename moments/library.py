@@ -749,6 +749,7 @@ class Catalog:
 
     @staticmethod
     def reconcile(db):
+        affected = set()
         # NTFS ID, creation time and size/time together identify a moved file on the same volume.
         moved=db.execute("""SELECT a.id,b.id FROM files a JOIN files b ON a.ident=b.ident
             AND a.size=b.size AND a.modified=b.modified AND a.kind=b.kind
@@ -759,6 +760,7 @@ class Catalog:
             Catalog.inherit(db,old,new)
             db.execute("UPDATE files SET partner=? WHERE partner=?",(new,old))
             db.execute("UPDATE files SET trashed=1 WHERE id=?",(old,))
+            affected.update((old, new))
         # Copy annotations to newly discovered identical files. Never infer identity from a filename.
         db.execute("""INSERT OR IGNORE INTO memberships
             SELECT b.id,m.label FROM memberships m JOIN files a ON m.file=a.id
@@ -771,6 +773,7 @@ class Catalog:
                  (SELECT a.{field_name} FROM files a WHERE a.sha=b.sha AND a.sha<>'' AND a.kind=b.kind
                   AND a.trashed=0 AND a.{field_name}<>{default} ORDER BY a.id LIMIT 1),{default})
                  WHERE b.sha<>'' AND b.{field_name}={default} AND b.trashed=0""")
+        return affected
 
     def scan(self, control, ids=None):
         from . import archive_status
@@ -778,7 +781,8 @@ class Catalog:
         batch = datetime.now().isoformat(" ", timespec="seconds")
         token = uuid4().int >> 65
         count = updated = skipped = duplicates = 0
-        changed_fids = []
+        changed_fids = set()
+        changed_keys = set()
         with self.db() as db:
             for src in roots:
                 if ids is not None and src["id"] not in ids:
@@ -796,6 +800,8 @@ class Catalog:
                             missing=str(os.stat(Path(base).anchor).st_dev)==src["volume"]
                         except OSError:
                             pass
+                    offline_rows = db.execute("SELECT id FROM files WHERE source=? AND trashed=0", (sid,)).fetchall()
+                    changed_fids.update(r[0] for r in offline_rows)
                     db.execute("UPDATE files SET available=0,missing=? WHERE source=? AND trashed=0", (int(missing),sid))
                     db.execute("UPDATE sources SET status=?,checked=? WHERE id=?", ("目录缺失" if missing else "离线",batch, sid))
                     db.commit()
@@ -867,7 +873,9 @@ class Catalog:
                                         {updates}""",
                                                (sid,path,media.kind(path),st.st_size,st.st_mtime_ns,batch,key,token,assign_seq,*info.values()))
                                     if old:
-                                        changed_fids.append(old["id"])
+                                        changed_fids.add(old["id"])
+                                    else:
+                                        changed_keys.add(key)
                                     updated += 1
                                 if count % 300 == 0 or time.monotonic()-last_commit > .55 or count == 12:
                                     flush()
@@ -888,6 +896,7 @@ class Catalog:
                     except OSError:
                         pass
                     db.execute("UPDATE files SET available=0,missing=? WHERE id=?", (missing,row["id"]))
+                    changed_fids.add(row["id"])
                 status = f"有 {len(errors)} 处无法访问" if errors else "在线"
                 db.execute("UPDATE sources SET checked=?,status=?,volume=? WHERE id=?", (batch,status,str(base_stat.st_dev),sid))
                 db.commit()
@@ -916,9 +925,65 @@ class Catalog:
                 hashes.add(sha)
                 if i % 80 == 0 or (i+1<len(candidates) and candidates[i+1]["size"]>16*1024*1024):
                     db.commit()
-            self.reconcile(db)
+            moved_ids = self.reconcile(db)
+            if moved_ids:
+                changed_fids.update(moved_ids)
+            if changed_keys:
+                ph = ",".join("?" for _ in changed_keys)
+                for r in db.execute(f"SELECT id FROM files WHERE key IN ({ph})", tuple(changed_keys)):
+                    changed_fids.add(r[0])
             if changed_fids:
-                archive_status.mark_stale(db, file_ids=changed_fids, reason="源文件已更新，请重新核对")
+                # Expand to sibling files sharing (source, dir, stem), cid, sha, or partner so
+                # adding/replacing/removing AAE/XMP/MOV or duplicate copies immediately invalidates affected snapshots.
+                affected = set(changed_fids)
+                ph = ",".join("?" for _ in changed_fids)
+                rows_info = db.execute(
+                    f"SELECT id, source, path, cid, sha, partner FROM files WHERE id IN ({ph})",
+                    tuple(changed_fids),
+                ).fetchall()
+                stems_by_src_dir: dict[tuple[int, str], set[str]] = {}
+                cids = set()
+                shas = set()
+                partners = set()
+                for ri in rows_info:
+                    p = Path(ri["path"])
+                    parent = normalized(p.parent)
+                    stem = p.stem.casefold()
+                    stems_by_src_dir.setdefault((ri["source"], parent), set()).add(stem)
+                    if "." in stem:
+                        stems_by_src_dir[(ri["source"], parent)].add(Path(stem).stem)
+                    if ri["cid"]:
+                        cids.add(ri["cid"])
+                    if ri["sha"]:
+                        shas.add(ri["sha"])
+                    if ri["partner"] and ri["partner"] > 0:
+                        partners.add(ri["partner"])
+                affected.update(partners)
+                if cids:
+                    cph = ",".join("?" for _ in cids)
+                    for r in db.execute(f"SELECT id FROM files WHERE cid IN ({cph})", tuple(cids)):
+                        affected.add(r[0])
+                if shas:
+                    sph = ",".join("?" for _ in shas)
+                    for r in db.execute(f"SELECT id FROM files WHERE sha IN ({sph})", tuple(shas)):
+                        affected.add(r[0])
+                pph = ",".join("?" for _ in changed_fids)
+                for r in db.execute(f"SELECT id FROM files WHERE partner IN ({pph})", tuple(changed_fids)):
+                    affected.add(r[0])
+                if stems_by_src_dir:
+                    by_src: dict[int, dict[str, set[str]]] = {}
+                    for (src_id, parent_norm), stem_set in stems_by_src_dir.items():
+                        by_src.setdefault(src_id, {})[parent_norm] = stem_set
+                    for src_id, dir_map in by_src.items():
+                        for r in db.execute("SELECT id, path FROM files WHERE source=? AND trashed=0", (src_id,)):
+                            rp = Path(r["path"])
+                            stem_set = dir_map.get(normalized(rp.parent))
+                            if not stem_set:
+                                continue
+                            rstem = rp.stem.casefold()
+                            if rstem in stem_set or ("." in rstem and Path(rstem).stem in stem_set):
+                                affected.add(r[0])
+                archive_status.mark_stale(db, file_ids=sorted(affected), reason="组件或源文件已变化，请重新核对")
         summary=[f"已检查 {count:,} 个文件"]
         if updated:
             summary.append(f"新增或更新 {updated:,}")

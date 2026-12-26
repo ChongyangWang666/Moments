@@ -589,6 +589,10 @@ class ArchiveCenter(QWidget):
             self._load_current_snapshot()
             self.reload_batches()
 
+    def refresh_if_idle(self):
+        if self.current_target_id and not self.check_job and not self.copying:
+            self._load_current_snapshot()
+
     def open_batch(self, batch_id: str):
         self.tabs.setCurrentIndex(1)
         self.reload_batches(select_batch_id=batch_id)

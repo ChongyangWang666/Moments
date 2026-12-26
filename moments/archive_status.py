@@ -1074,6 +1074,8 @@ def verify_target(
                 reason = "日期待确认" if not it.stamp else (it.warning or "目标中无匹配副本")
 
             evidence = dict(
+                source_scope=scope,
+                item_kind=it.kind,
                 file_ids=sorted(item_fids),
                 components=[
                     dict(
@@ -1187,6 +1189,49 @@ def verify_target(
     )
 
 
+def _snapshot_matches_item(
+    item: Item, allowed_ids: set[int], sr: dict, target_root: str = ""
+) -> tuple[bool, str]:
+    """Ensure a persisted snapshot still matches the item's full current component set and versions."""
+    if sr.get("status") == STATUS_REVIEW:
+        return True, ""
+    if item.warning in ("配对待确认", "实况标识冲突"):
+        return False, item.warning
+    try:
+        ev = json.loads(sr.get("evidence_json") or "{}")
+    except ValueError:
+        return False, "快照证据损坏，请重新核对"
+    ev_comps = ev.get("components")
+    if not ev_comps:
+        return False, "快照缺少完整组件证据，请重新核对"
+    if ev.get("item_kind") and ev["item_kind"] != item.kind:
+        return False, "项目类型或配对已变化，请重新核对"
+    extras = _dedupe_extras(item, allowed_ids, target_root)
+    ord_parts = [_ordinary_copy(p, item.files, allowed_ids, target_root) for p in item.parts]
+    req_files = list(ord_parts) + extras
+    ev_sig = sorted(
+        (
+            str(c.get("role", "")),
+            int(c.get("file_id", 0) or 0),
+            int(c.get("size", 0) or 0),
+            int(c.get("modified", 0) or 0),
+            str(c.get("ident", "") or ""),
+        )
+        for c in ev_comps
+    )
+    cur_sig = sorted((f.kind, f.id, f.size, f.modified, f.ident) for f in req_files)
+    if cur_sig != ev_sig:
+        if len(req_files) != len(ev_comps) or sorted(f.kind for f in req_files) != sorted(str(c.get("role", "")) for c in ev_comps):
+            return False, "项目组件已变化，请重新核对"
+        return False, "组件或主副本版本已变化，请重新核对"
+    ev_sha_by_fid = {int(c.get("file_id", 0) or 0): str(c.get("sha", "") or "") for c in ev_comps}
+    for f in req_files:
+        es = ev_sha_by_fid.get(f.id, "")
+        if es and f.sha and es != f.sha:
+            return False, "组件内容摘要已变化，请重新核对"
+    return True, ""
+
+
 def load_snapshot(catalog: Catalog, target_path_or_id, *, source_id: int = 0,
                   items: list[Item] | None = None) -> dict:
     """Load persisted target status snapshot without touching source or target disks."""
@@ -1241,12 +1286,15 @@ def load_snapshot(catalog: Catalog, target_path_or_id, *, source_id: int = 0,
                 ev = json.loads(sr["evidence_json"] or "{}")
             except ValueError:
                 ev = {}
+            matched_ok, mismatch_reason = _snapshot_matches_item(it, allowed_ids, sr, target["root"])
+            row_status = sr["status"] if matched_ok else STATUS_REVIEW
+            row_reason = sr["reason"] if matched_ok else mismatch_reason
             rows.append(dict(
                 item_key=ik,
                 item=it,
                 main_file_id=it.main.id,
-                status=sr["status"],
-                reason=sr["reason"],
+                status=row_status,
+                reason=row_reason,
                 target_paths=tpaths,
                 checked_at=sr["checked_at"],
                 is_snapshot=True,
@@ -1307,7 +1355,11 @@ def mark_stale(catalog_or_db, *, target_id: int | None = None, file_ids: list[in
             if not hit:
                 try:
                     ev = json.loads(r["evidence_json"] or "{}")
-                    hit = bool(wanted.intersection(ev.get("file_ids", [])))
+                    ev_ids = set(ev.get("file_ids", []))
+                    for comp in ev.get("components", []):
+                        if comp.get("file_id"):
+                            ev_ids.add(int(comp["file_id"]))
+                    hit = bool(wanted.intersection(ev_ids))
                 except ValueError:
                     pass
             if hit:

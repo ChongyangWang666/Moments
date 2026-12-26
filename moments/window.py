@@ -782,6 +782,8 @@ class Window(QMainWindow):
         else:
             self.items=task.result
             self.filter(False)
+            if self.tab=="archive_center":
+                self.archive_center.refresh_if_idle()
         if self.need_refresh:
             self.need_refresh=False
             self.reload()
