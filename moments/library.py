@@ -99,6 +99,7 @@ class File:
     missing: int = 0
     ident: str = ""
     camera: str = ""
+    import_seq: int = 0
     labels: set = field(default_factory=set)
 
     @property
@@ -549,6 +550,8 @@ class Catalog:
                         db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {spec}")
             db.execute("CREATE INDEX IF NOT EXISTS file_digest ON files(sha) WHERE sha<>''")
             db.execute("CREATE INDEX IF NOT EXISTS file_identity ON files(ident) WHERE ident<>''")
+            from . import archive_status
+            archive_status.ensure_schema(db)
 
     @contextmanager
     def db(self):
@@ -621,6 +624,8 @@ class Catalog:
                 control.check()
                 db.executemany("UPDATE files SET key=?,path=?,ident=?,sha=?,available=0 WHERE id=?", changes)
                 db.execute("UPDATE sources SET root=?,key=?,volume='',status='待刷新' WHERE id=?", (str(root), normalized(root), sid))
+                from . import archive_status
+                archive_status.mark_stale(db, file_ids=[r["id"] for r in rows], reason="来源已重新定位，请重新核对")
 
     def all_items(self):
         with self.db() as db:
@@ -689,6 +694,9 @@ class Catalog:
                     db.execute("UPDATE files SET corrected=? WHERE id=?", (stamp, f.id))
                     f.corrected = stamp
             db.execute("INSERT INTO adjustments(changes) VALUES(?)", (json.dumps(undo),))
+            from . import archive_status
+            archive_status.mark_stale(db, file_ids=[f.id for item, _ in changes for f in item.files],
+                                      reason="拍摄时间已调整，请重新核对")
 
     def undo(self):
         with self.db() as db:
@@ -697,6 +705,9 @@ class Catalog:
                 return False
             db.executemany("UPDATE files SET corrected=? WHERE id=? AND modified=?", json.loads(row["changes"]))
             db.execute("DELETE FROM adjustments WHERE id=?", (row["id"],))
+            from . import archive_status
+            archive_status.mark_stale(db, file_ids=[c[1] for c in json.loads(row["changes"])],
+                                      reason="已撤销校时，请重新核对")
             return True
 
     def pair(self, a, b=None, reset=False):
@@ -707,6 +718,9 @@ class Catalog:
                 if it:
                     for f in it.files:
                         db.execute("UPDATE files SET partner=? WHERE id=?", (partner.id if partner else (0 if reset else -1), f.id))
+            from . import archive_status
+            ids = [f.id for it in (a, b) if it for f in it.files]
+            archive_status.mark_stale(db, file_ids=ids, reason="实况配对已调整，请重新核对")
 
     def backup(self, target):
         with self.db() as db, closing(sqlite3.connect(target)) as dest:
@@ -723,6 +737,12 @@ class Catalog:
     def inherit(db, old, new):
         db.execute("""UPDATE files SET (favorite,corrected,partner)=
                    (SELECT favorite,corrected,partner FROM files WHERE id=?) WHERE id=?""",(old,new))
+        db.execute("""UPDATE files SET import_seq=CASE
+                   WHEN COALESCE(import_seq,0)>0 AND COALESCE((SELECT import_seq FROM files WHERE id=?),0)>0
+                   THEN MIN(import_seq,(SELECT import_seq FROM files WHERE id=?))
+                   WHEN COALESCE((SELECT import_seq FROM files WHERE id=?),0)>0
+                   THEN (SELECT import_seq FROM files WHERE id=?)
+                   ELSE import_seq END WHERE id=?""",(old,old,old,old,new))
         db.execute("INSERT OR IGNORE INTO memberships SELECT ?,label FROM memberships WHERE file=?",(new,old))
 
     @staticmethod
@@ -751,10 +771,12 @@ class Catalog:
                  WHERE b.sha<>'' AND b.{field_name}={default} AND b.trashed=0""")
 
     def scan(self, control, ids=None):
+        from . import archive_status
         roots = self.sources()
         batch = datetime.now().isoformat(" ", timespec="seconds")
         token = uuid4().int >> 65
         count = updated = skipped = duplicates = 0
+        changed_fids = []
         with self.db() as db:
             for src in roots:
                 if ids is not None and src["id"] not in ids:
@@ -828,15 +850,22 @@ class Catalog:
                                         db.execute("DELETE FROM memberships WHERE file=?",(old["id"],))
                                         db.execute("UPDATE files SET partner=0 WHERE partner=?",(old["id"],))
                                         db.execute("UPDATE files SET corrected='',favorite=0,partner=0 WHERE id=?",(old["id"],))
+                                    assign_seq = archive_status.next_import_seq(db) if (not old or (old["ident"] and old["ident"]!=ident)) else 0
                                     cols = list(info)
                                     names = ",".join(cols)
                                     updates = ",".join(k+"=excluded."+k for k in cols)
-                                    db.execute(f"""INSERT INTO files(source,path,kind,size,modified,imported,key,seen,{names})
-                                        VALUES(?,?,?,?,?,?,?,?,{','.join('?' for _ in cols)})
+                                    db.execute(f"""INSERT INTO files(source,path,kind,size,modified,imported,key,seen,import_seq,{names})
+                                        VALUES(?,?,?,?,?,?,?,?,?,{','.join('?' for _ in cols)})
                                         ON CONFLICT(key) DO UPDATE SET source=excluded.source, path=excluded.path,
                                         size=excluded.size,modified=excluded.modified,kind=excluded.kind,
-                                        available=1,missing=0,trashed=0,seen=excluded.seen,sha='',{updates}""",
-                                               (sid,path,media.kind(path),st.st_size,st.st_mtime_ns,batch,key,token,*info.values()))
+                                        available=1,missing=0,trashed=0,seen=excluded.seen,sha='',
+                                        import_seq=CASE WHEN excluded.import_seq>0 THEN excluded.import_seq
+                                                        WHEN COALESCE(files.import_seq,0)>0 THEN files.import_seq
+                                                        ELSE 0 END,
+                                        {updates}""",
+                                               (sid,path,media.kind(path),st.st_size,st.st_mtime_ns,batch,key,token,assign_seq,*info.values()))
+                                    if old:
+                                        changed_fids.append(old["id"])
                                     updated += 1
                                 if count % 300 == 0 or time.monotonic()-last_commit > .55 or count == 12:
                                     flush()
@@ -886,6 +915,8 @@ class Catalog:
                 if i % 80 == 0 or (i+1<len(candidates) and candidates[i+1]["size"]>16*1024*1024):
                     db.commit()
             self.reconcile(db)
+            if changed_fids:
+                archive_status.mark_stale(db, file_ids=changed_fids, reason="源文件已更新，请重新核对")
         summary=[f"已检查 {count:,} 个文件"]
         if updated:
             summary.append(f"新增或更新 {updated:,}")

@@ -135,6 +135,8 @@ def execute_removal(catalog,request,move=recycle_file):
                         x.partner=alt.id
             if not any(x.available and x.id not in removed for x in item.files):
                 db.executemany("UPDATE files SET trashed=1 WHERE id=? AND missing=1",[(x.id,) for x in item.files])
+            from . import archive_status
+            archive_status.mark_stale(db, file_ids=[f.id], reason="源文件已移入回收站，请重新核对")
             db.commit()
     if not removed:
         raise OSError(failure)
