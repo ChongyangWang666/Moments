@@ -318,6 +318,7 @@ class ArchiveDialog(QDialog):
         *, mode=archive.MODE_MANUAL, entry_point="library",
         parent_batch_id="", source_id=0, full_scope=False,
         allow_group_rename=False, volume_fn=None,
+        selection_mode="", filter_summary="",
     ):
         super().__init__(parent)
         self.setWindowTitle("按年月复制归档")
@@ -329,6 +330,10 @@ class ArchiveDialog(QDialog):
         self.parent_batch_id = parent_batch_id
         self.source_id = source_id
         self.full_scope = full_scope
+        self.selection_mode = selection_mode or (
+            archive.SCOPE_FULL if (full_scope and mode in (archive.MODE_ALL, archive.MODE_SINCE_LAST)) else archive.SCOPE_SELECTED
+        )
+        self.filter_summary = filter_summary
         self.volume_fn = volume_fn
         self.locked_target = bool(parent_batch_id)
         self.scope_label = scope
@@ -445,8 +450,9 @@ class ArchiveDialog(QDialog):
         self.details.clear()
         self.cursor_note.setText(
             "说明：完整无异常执行后将更新该目标与来源的增量起点。"
-            if (self.full_scope and self.mode in (archive.MODE_ALL, archive.MODE_SINCE_LAST))
-            else "说明：当前为选定范围/筛选/重试预览，不会更新增量起点。"
+            if (self.full_scope and self.selection_mode == archive.SCOPE_FULL
+                and self.mode in (archive.MODE_ALL, archive.MODE_SINCE_LAST) and not self.filter_summary)
+            else "说明：本次不更新增量起点（选定范围/筛选/重试/续做）。"
         )
         for w in (self.show_target, self.show_log, self.rescan_btn, self.open_batch_btn):
             w.hide()
@@ -464,10 +470,15 @@ class ArchiveDialog(QDialog):
             parent_batch_id=self.parent_batch_id,
             full_scope=self.full_scope,
             volume_fn=self.volume_fn,
+            selection_mode=self.selection_mode,
+            filter_summary=self.filter_summary,
         )
         if self.mode in (archive.MODE_RETRY_FAILED, archive.MODE_RESUME_INCOMPLETE) and self.parent_batch_id:
             self.run("正在准备预览", lambda ctl: archive.prepare_for_mode(
                 self.catalog, target, ctl, source_id=self.source_id, **kw), False)
+        elif self.selection_mode == archive.SCOPE_FULL and self.mode in (archive.MODE_ALL, archive.MODE_SINCE_LAST):
+            self.run("正在准备预览", lambda ctl: archive.prepare_for_mode(
+                self.catalog, target, ctl, source_id=self.source_id, selected_items=None, **kw), False)
         else:
             self.run("正在准备预览", lambda ctl: archive.prepare_for_mode(
                 self.catalog, target, ctl, source_id=self.source_id, selected_items=self.items, **kw), False)
@@ -660,7 +671,7 @@ class ArchiveDialog(QDialog):
         self.cursor_note.setText(
             "说明：完整无异常执行后将更新该目标与来源的增量起点。"
             if self.plan.will_advance_cursor
-            else "说明：本次不会更新增量起点。"
+            else "说明：本次不更新增量起点。"
         )
         self.start.setText("关联目录" if existing and not pending else "确认复制")
         self.start.setEnabled(bool(pending or existing) and free >= size)

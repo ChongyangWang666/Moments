@@ -941,7 +941,7 @@ class ArchiveCenter(QWidget):
         if checked_rows:
             self.preview_btn.setText(f"预览归档（{len(checked_rows):,}）")
             self.bottom_summary.setText(f"已选 {len(checked_rows):,} 项 · 点击预览后核对实际新写文件数与字节")
-        elif self.since_last_active and not has_extra_filter:
+        elif self.since_last_active and not self.status_filter and not has_extra_filter:
             self.preview_btn.setText("预览新增")
             self.bottom_summary.setText(
                 "尚未完成首次全范围归档" if not has_baseline else f"自上次归档后新增 {len(self.status_model.rows):,} 项"
@@ -1006,11 +1006,14 @@ class ArchiveCenter(QWidget):
         self._set_status_filter("")
         self.search_edit.clear()
         self.exec_filter.setCurrentIndex(0)
+        sid = int(self.source_box.currentData() or 0)
+        scope_lbl = "当前来源全部项目" if sid else "全部普通来源"
         self._launch_dialog(
             [r["item"] for r in self.snapshot.get("rows", [])],
             mode=archive.MODE_ALL,
-            scope_label="全部普通来源",
+            scope_label=scope_lbl,
             full_scope=True,
+            selection_mode=archive.SCOPE_FULL,
         )
 
     def open_preview(self):
@@ -1018,47 +1021,70 @@ class ArchiveCenter(QWidget):
             return
         checked_rows = [r for r in self.status_model.rows if r["item_key"] in self.status_model.checked]
         has_extra = bool(self.search_edit.text().strip() or self.exec_filter.currentData())
+        sid = int(self.source_box.currentData() or 0)
         if checked_rows:
-            self._launch_dialog([r["item"] for r in checked_rows], mode=archive.MODE_MANUAL, scope_label="已选项目", full_scope=False)
-        elif self.since_last_active and not has_extra:
+            self._launch_dialog(
+                [r["item"] for r in checked_rows],
+                mode=archive.MODE_MANUAL, scope_label="已选项目",
+                full_scope=False, selection_mode=archive.SCOPE_SELECTED,
+            )
+        elif self.since_last_active and not self.status_filter and not has_extra:
             self._launch_dialog(
                 [r["item"] for r in self.status_model.rows],
                 mode=archive.MODE_SINCE_LAST,
                 scope_label="上次归档后新增",
                 full_scope=True,
+                selection_mode=archive.SCOPE_FULL,
             )
         elif not self.status_filter and not has_extra:
             self._launch_dialog(
                 [r["item"] for r in self.status_model.rows],
                 mode=archive.MODE_ALL,
-                scope_label="全部普通来源",
+                scope_label="当前来源全部项目" if sid else "全部普通来源",
                 full_scope=True,
+                selection_mode=archive.SCOPE_FULL,
             )
-        elif self.status_filter == astat.STATUS_UNARCHIVED and not has_extra:
+        elif self.status_filter == astat.STATUS_UNARCHIVED and not has_extra and not self.since_last_active:
             self._launch_dialog(
                 [r["item"] for r in self.status_model.rows],
                 mode=archive.MODE_UNARCHIVED,
                 scope_label="未归档项目",
                 full_scope=False,
+                selection_mode=archive.SCOPE_FILTERED,
+                filter_summary="status=unarchived",
             )
-        elif self.status_filter == astat.STATUS_PARTIAL and not has_extra:
+        elif self.status_filter == astat.STATUS_PARTIAL and not has_extra and not self.since_last_active:
             self._launch_dialog(
                 [r["item"] for r in self.status_model.rows],
                 mode=archive.MODE_COMPLETE_MISSING,
                 scope_label="补齐缺件",
                 full_scope=False,
+                selection_mode=archive.SCOPE_FILTERED,
+                filter_summary="status=partial",
             )
         else:
+            fparts = []
+            if self.since_last_active:
+                fparts.append("since_last")
+            if self.status_filter:
+                fparts.append(f"status={self.status_filter}")
+            if self.exec_filter.currentData():
+                fparts.append(f"exec={self.exec_filter.currentData()}")
+            if self.search_edit.text().strip():
+                fparts.append(f"search={self.search_edit.text().strip()}")
             self._launch_dialog(
                 [r["item"] for r in self.status_model.rows],
                 mode=archive.MODE_MANUAL,
                 scope_label="当前筛选结果",
                 full_scope=False,
+                selection_mode=archive.SCOPE_FILTERED,
+                filter_summary=",".join(fparts) or "filtered",
             )
 
     def _launch_dialog(
         self, items, *, mode: str, scope_label: str, full_scope: bool = False,
         parent_batch_id: str = "", target_path: str = "", source_id_override: int | None = None,
+        selection_mode: str = "", filter_summary: str = "",
     ):
         if self.copying:
             return
@@ -1071,6 +1097,7 @@ class ArchiveCenter(QWidget):
             self, self.catalog, items, scope_label, dest,
             mode=mode, entry_point="archive_center",
             parent_batch_id=parent_batch_id, source_id=sid, full_scope=full_scope,
+            selection_mode=selection_mode, filter_summary=filter_summary,
         )
         if dest:
             dlg.prepare()

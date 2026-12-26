@@ -1042,14 +1042,16 @@ class Window(QMainWindow):
             and not self.search.text().strip()
             and not self.source_filter.currentData()
             and not self.state_filter.currentData()
+            and not self.issue_filter.currentData()
         )
         dlg=ArchiveDialog(
             self,self.catalog,items,
-            "已选项目" if self.grid.selected else "当前筛选范围",path,
+            "已选项目" if self.grid.selected else ("全部项目" if full_scope else "当前筛选范围"),path,
             mode=archive.MODE_ALL if full_scope else archive.MODE_MANUAL,
             entry_point="library",
             source_id=int(self.source_filter.currentData() or 0),
             full_scope=full_scope,
+            selection_mode=archive.SCOPE_FULL if full_scope else (archive.SCOPE_SELECTED if self.grid.selected else archive.SCOPE_FILTERED),
         )
         dlg.exec()
         if dlg.result_info:

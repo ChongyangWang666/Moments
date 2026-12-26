@@ -33,6 +33,10 @@ MODE_LABELS = {
     MODE_MANUAL: "手动选择",
 }
 
+SCOPE_FULL = "full"
+SCOPE_FILTERED = "filtered"
+SCOPE_SELECTED = "selected"
+
 
 @dataclass(slots=True)
 class Copy:
@@ -84,6 +88,10 @@ class Plan:
     has_baseline: bool = True
     empty_message: str = ""
     incomplete_count: int = 0
+    selection_mode: str = SCOPE_SELECTED
+    cursor_seq_at_preview: int = 0
+    expected_keys: list[str] = field(default_factory=list)
+    filter_summary: str = ""
 
     @property
     def pending(self):
@@ -96,10 +104,12 @@ class Plan:
     @property
     def will_advance_cursor(self):
         return (
-            self.full_scope
+            self.selection_mode == SCOPE_FULL
+            and self.full_scope
             and self.mode in (MODE_ALL, MODE_SINCE_LAST)
             and bool(self.source_ids)
             and self.has_baseline
+            and bool(self.entries)
         )
 
     def month_groups(self):
@@ -310,6 +320,10 @@ def prepare(
     full_scope=False,
     parent_batch_id="",
     volume_fn=None,
+    selection_mode=SCOPE_SELECTED,
+    cursor_seq_at_preview=0,
+    expected_keys=None,
+    filter_summary="",
 ):
     root = safe_folder(catalog, target)
     if not root.is_dir():
@@ -330,7 +344,7 @@ def prepare(
         entry_point=entry_point,
         source_ids=list(source_ids),
         cutoff_seq=int(cutoff_seq or 0),
-        full_scope=bool(full_scope),
+        full_scope=bool(full_scope and selection_mode == SCOPE_FULL and mode in (MODE_ALL, MODE_SINCE_LAST)),
         parent_batch_id=parent_batch_id or "",
         target_id=target_row["id"],
         target_uid=target_row["uid"],
@@ -342,7 +356,13 @@ def prepare(
             partial=bool(partial),
             prefix=bool(prefix),
             allow_group_rename=bool(allow_group_rename),
+            selection_mode=selection_mode,
+            filter_summary=filter_summary,
         ),
+        selection_mode=selection_mode,
+        cursor_seq_at_preview=int(cursor_seq_at_preview or 0),
+        expected_keys=list(expected_keys) if expected_keys is not None else [archive_status.item_key(it) for it in items],
+        filter_summary=filter_summary,
     )
     ord_ids = archive_status.ordinary_source_ids(catalog)
     scope_allowed = (set(source_ids) & ord_ids) if source_ids else ord_ids
@@ -702,9 +722,12 @@ def prepare_for_mode(
     full_scope: bool | None = None,
     entry_point: str = "archive_center",
     volume_fn=None,
+    selection_mode: str = "",
+    filter_summary: str = "",
 ) -> Plan:
     """Unified preview builder for all 6 archive workflows."""
-    ord_ids = sorted([source_id] if source_id else archive_status.ordinary_source_ids(catalog))
+    ord_all = archive_status.ordinary_source_ids(catalog)
+    ord_ids = sorted([source_id] if (source_id and source_id in ord_all) else ord_all)
     cutoff_seq = archive_status.current_max_import_seq(catalog)
     parent_batch = None
     if parent_batch_id:
@@ -774,6 +797,15 @@ def prepare_for_mode(
             plan.empty_message = "该批次没有可重试的失败项" if mode == MODE_RETRY_FAILED else "该批次没有未完成的项目"
         return plan
 
+    eff_sel_mode = selection_mode or (
+        SCOPE_SELECTED if selected_items is not None else (
+            SCOPE_FULL if mode in (MODE_ALL, MODE_SINCE_LAST) else SCOPE_FILTERED
+        )
+    )
+    if eff_sel_mode == SCOPE_FULL and selected_items is not None:
+        # Caller explicitly declared full scope: compute authoritative list from catalog instead of trusting subset.
+        selected_items = None
+
     if selected_items is not None:
         if source_id:
             scoped = [v for it in selected_items if (v := it.at_source(source_id, missing=False)) is not None]
@@ -781,7 +813,12 @@ def prepare_for_mode(
             scoped = list(selected_items)
     else:
         scoped = archive_status.scope_items(catalog, source_id=source_id)
-    is_full = bool(full_scope) if full_scope is not None else (selected_items is None and mode in (MODE_ALL, MODE_SINCE_LAST))
+    is_full = (
+        eff_sel_mode == SCOPE_FULL
+        and mode in (MODE_ALL, MODE_SINCE_LAST)
+        and not filter_summary
+        and (True if full_scope is None else bool(full_scope))
+    )
 
     if mode == MODE_SINCE_LAST:
         has_base, cursor_seq = archive_status.scope_cursor(catalog, target_row["id"], ord_ids)
@@ -793,6 +830,7 @@ def prepare_for_mode(
                 target_id=target_row["id"], target_uid=target_row["uid"],
                 target_volume=target_row["volume"], target_volume_serial=target_row["volume_serial"],
                 has_baseline=False, empty_message="尚未完成首次全范围归档",
+                selection_mode=eff_sel_mode,
             )
             return plan
         ord_set = set(ord_ids)
@@ -806,6 +844,9 @@ def prepare_for_mode(
             prefix=prefix, unknown=unknown, partial=partial, allow_group_rename=allow_group_rename,
             mode=MODE_SINCE_LAST, entry_point=entry_point, source_ids=ord_ids,
             cutoff_seq=cutoff_seq, full_scope=is_full, volume_fn=volume_fn,
+            selection_mode=eff_sel_mode, cursor_seq_at_preview=cursor_seq,
+            expected_keys=[archive_status.item_key(it) for it in new_items],
+            filter_summary=filter_summary,
         )
         plan.incomplete_count = incomplete
         if not new_items:
@@ -821,13 +862,17 @@ def prepare_for_mode(
             prefix=prefix, unknown=unknown, partial=partial, allow_group_rename=allow_group_rename,
             mode=mode, entry_point=entry_point, source_ids=ord_ids,
             cutoff_seq=cutoff_seq, full_scope=False, volume_fn=volume_fn,
+            selection_mode=SCOPE_FILTERED, filter_summary=filter_summary,
         )
 
     return prepare(
         catalog, scoped, target, control,
         prefix=prefix, unknown=unknown, partial=partial, allow_group_rename=allow_group_rename,
         mode=mode, entry_point=entry_point, source_ids=ord_ids,
-        cutoff_seq=cutoff_seq, full_scope=is_full and selected_items is None, volume_fn=volume_fn,
+        cutoff_seq=cutoff_seq, full_scope=is_full, volume_fn=volume_fn,
+        selection_mode=eff_sel_mode,
+        expected_keys=[archive_status.item_key(it) for it in scoped],
+        filter_summary=filter_summary,
     )
 
 
@@ -1164,19 +1209,74 @@ def execute(
             result["scan_warning"] = warning
             result["first_error"] = result["first_error"] or warning
             archive_history.set_scan_result(catalog, batch_id, source_id=sid, scan_warning=warning)
-    if (
+    _finalize_cursor_if_eligible(catalog, plan, target_row, result, mode)
+    return result
+
+
+def _can_advance_cursor(catalog: Catalog, plan: Plan, target_row: dict, result: dict, mode: str) -> bool:
+    """Independently verify full-scope coverage and clean completion before advancing cursors."""
+    if not (
         getattr(plan, "full_scope", False)
+        and getattr(plan, "selection_mode", SCOPE_SELECTED) == SCOPE_FULL
         and mode in (MODE_ALL, MODE_SINCE_LAST)
         and getattr(plan, "source_ids", None)
+        and not getattr(plan, "filter_summary", "")
+        and target_row.get("confirmed")
+        and (not getattr(plan, "target_uid", "") or target_row.get("uid") == plan.target_uid)
         and not result["canceled"]
         and result["failed"] == 0
         and result["unexecuted"] == 0
         and result["pending"] == 0
         and result["partial"] == 0
         and not result["scan_warning"]
+        and len(plan.entries) > 0
     ):
+        return False
+    ord_all = archive_status.ordinary_source_ids(catalog)
+    plan_sids = set(plan.source_ids)
+    if not plan_sids <= ord_all:
+        return False
+    cutoff = int(getattr(plan, "cutoff_seq", 0) or 0)
+    if cutoff <= 0:
+        return False
+    planned_keys = {archive_status.item_key(e.item) for e in plan.entries}
+    planned_fids = {f.id for e in plan.entries for f in e.item.files if f.source in plan_sids}
+    expected_keys = set(getattr(plan, "expected_keys", []) or [])
+    if expected_keys and planned_keys != expected_keys:
+        return False
+    # Ensure no eligible item with import_seq <= cutoff was omitted by a filtered/shrunk list.
+    # Match by stable key OR covered in-scope file_id because copying populates previously empty SHA digests.
+    all_scope = archive_status.scope_items(catalog, source_id=(next(iter(plan_sids)) if len(plan_sids) == 1 else 0))
+    if mode == MODE_ALL:
+        required_items = [
+            it for it in all_scope
+            if archive_status.item_import_seq(it, plan_sids) <= cutoff
+        ]
+    else:
+        base_seq = int(getattr(plan, "cursor_seq_at_preview", 0) or 0)
+        has_base, cur_seq = archive_status.scope_cursor(catalog, target_row["id"], plan_sids)
+        if not has_base or cur_seq != base_seq:
+            return False
+        required_items = [
+            it for it in all_scope
+            if base_seq < archive_status.item_import_seq(it, plan_sids) <= cutoff
+        ]
+    for it in required_items:
+        it_fids = {f.id for f in it.files if f.source in plan_sids}
+        if archive_status.item_key(it) not in planned_keys and not (it_fids & planned_fids):
+            return False
+    # Final check on persisted item outcomes (must all be copied or existing, no missing rows).
+    final_items = archive_history.list_batch_items(catalog, result["batch_id"])
+    if len(final_items) != len(plan.entries):
+        return False
+    if any(it["result"] not in ("copied", "existing") for it in final_items):
+        return False
+    return True
+
+
+def _finalize_cursor_if_eligible(catalog, plan, target_row, result, mode):
+    if _can_advance_cursor(catalog, plan, target_row, result, mode):
         archive_status.advance_cursors(
-            catalog, target_row["id"], plan.source_ids, getattr(plan, "cutoff_seq", 0), batch_id
+            catalog, target_row["id"], plan.source_ids, getattr(plan, "cutoff_seq", 0), result["batch_id"]
         )
         result["cursor_advanced"] = True
-    return result
