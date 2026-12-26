@@ -415,6 +415,7 @@ def run(app):
             viewer.reject()
             win.search.setText("西湖")
             win.filter()
+            wait(lambda:not win.geocoding)
             assert [it.id for it in win.grid.data]==[gps_item.id]
             win.search.clear()
             win.filter()

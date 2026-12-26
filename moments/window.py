@@ -33,6 +33,8 @@ class Window(QMainWindow):
         self.job=None
         self.loading=None
         self.items=[]
+        self.places={}
+        self.geocoding=None
         self.scope_id=0
         self.scope_base=None
         self.scope_items=[]
@@ -378,6 +380,29 @@ class Window(QMainWindow):
         self.issue_filter.setCurrentIndex(0)
         self.filter()
 
+    def lookup_places(self,coordinates):
+        def resolve(control):
+            places={}
+            for gps in coordinates:
+                control.check()
+                places[gps]=geocoder.lookup(gps).casefold()
+            return places
+        self.geocoding=Task(self,resolve)
+        self.geocoding.finished.connect(self.places_ready)
+        self.geocoding.start()
+
+    def places_ready(self):
+        job,self.geocoding=self.geocoding,None
+        job.deleteLater()
+        if job.stopped:
+            return
+        if job.error:
+            self.status.setText("地点匹配未完成 · "+job.error)
+            return
+        self.places.update(job.result)
+        if self.search.text().strip():
+            self.filter(False)
+
     def filter(self,reset=True):
         term=self.search.text().casefold().strip()
         tagmatches={i for i,_,n in self.labels if term in n.casefold()}
@@ -385,6 +410,8 @@ class Window(QMainWindow):
         state=self.state_filter.currentData()
         issue_kind=self.issue_filter.currentData()
         changed=self.scope_base is not self.items
+        if changed:
+            self.update_nav_counts()
         if sid!=self.scope_id:
             self.grid.selected.clear()
         if changed or sid!=self.scope_id:
@@ -395,6 +422,16 @@ class Window(QMainWindow):
                               if sid else self.items)
         if self.grid.selected:
             self.grid.selected.intersection_update(it.id for it in self.scope_items if it.missing==(self.tab=="missing"))
+        unresolved=set()
+        def matches(f):
+            if term in f.path.casefold() or term in f.model.casefold():
+                return True
+            if not f.gps:
+                return False
+            if f.gps not in self.places:
+                unresolved.add(f.gps)
+                return False
+            return term in self.places[f.gps]
         def include(it):
             if (self.tab=="missing")!=it.missing or (it.kind=="extra" and self.tab!="issue"):
                 return False
@@ -415,12 +452,8 @@ class Window(QMainWindow):
                     return False
             if isinstance(self.tab,int) and self.tab not in it.labels:
                 return False
-            if term and term not in it.stamp and not tagmatches.intersection(it.labels):
-                return term in it.issue or any(
-                    term in f.path.casefold()
-                    or term in f.model.casefold()
-                    or (f.gps and term in geocoder.lookup(f.gps).casefold())
-                    for f in it.files if not sid or f.source==sid)
+            if term and term not in it.stamp and not (tagmatches and tagmatches.intersection(it.labels)):
+                return term in it.issue or any(matches(f) for f in it.files if not sid or f.source==sid)
             return True
         by_import=self.sort.currentIndex()==2
         rows=[it for it in self.scope_items if include(it)]
@@ -439,7 +472,9 @@ class Window(QMainWindow):
         for date in self.grid.start_y:
             if not date or len(date)==(4 if mode==4 else 7):
                 self.jump.addItem(date or "日期待确认",date)
-        self.count.setText(f"{len(rows):,} 项")
+        if unresolved and not self.geocoding:
+            self.lookup_places(unresolved)
+        self.count.setText(f"{len(rows):,} 项"+(" · 匹配地点中" if unresolved else ""))
         empty=not self.sources and not self.items
         self.filters.setVisible(not empty)
         self.search.setVisible(not empty)
@@ -448,13 +483,12 @@ class Window(QMainWindow):
         self.all_btn.setVisible(bool(rows) and self.tab!="missing")
         self.state_filter.setVisible(self.tab not in ("missing","issue"))
         self.issue_filter.setVisible(self.tab=="issue")
-        self.update_nav_counts()
         self.archive_button.setEnabled(bool(rows or self.grid.selected) and self.tab!="missing" and not self.job)
         if empty:
             self.stack.setCurrentWidget(self.welcome)
         elif not rows:
             self.stack.setCurrentWidget(self.tip)
-            self.tip.setText("正在扫描…" if self.job else
+            self.tip.setText("正在扫描…" if self.job else "正在离线匹配地点…" if unresolved else
                              "没有缺失的文件" if self.tab=="missing" and not term else
                              "没有待整理的问题" if self.tab=="issue" and not term and not issue_kind else
                              "没有匹配的项目")
@@ -695,6 +729,7 @@ class Window(QMainWindow):
         dlg=TimeDialog(self,items)
         if dlg.exec():
             self.catalog.adjust(dlg.changes)
+            self.update_nav_counts()
             self.status.setText(f"已修正 {len(dlg.changes)} 项  ·  Ctrl+Z 撤销校时")
             self.filter(False)
         dlg.deleteLater()
@@ -893,7 +928,9 @@ class Window(QMainWindow):
             "图库记录和缓存保存在本机。iCloud 盘点不登录 Apple 账户，仅读取本机可见目录状态。")
 
     def closeEvent(self,event):
-        if self.job or self.loading:
+        if self.job or self.loading or self.geocoding:
+            if self.geocoding:
+                self.geocoding.control.cancel.set()
             if self.job:
                 self.job.control.cancel.set()
             self.status.setText("正在安全结束任务…")
