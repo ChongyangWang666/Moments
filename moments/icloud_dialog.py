@@ -6,12 +6,12 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from PySide6.QtCore import Qt, QAbstractTableModel, QModelIndex, QSize, Signal
+from PySide6.QtCore import Qt, QAbstractTableModel, QModelIndex, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QDialog, QWidget, QTabWidget, QTableView, QAbstractItemView, QHeaderView,
-    QFileDialog, QLineEdit, QListWidget, QListWidgetItem, QProgressBar,
-    QSpinBox, QSplitter, QSizePolicy, QInputDialog, QGridLayout,
+    QFileDialog, QLineEdit, QTableWidget, QTableWidgetItem, QProgressBar,
+    QSpinBox, QSplitter, QSizePolicy, QInputDialog,
 )
 
 from . import archive, icloud, media, style
@@ -308,7 +308,7 @@ class ICloudDialog(QDialog):
 
         # Header
         head = layout()
-        head.addWidget(label("iCloud 盘点", "title"))
+        head.addWidget(label("iCloud 照片", "title"))
         self.mode_badge = label("", "muted")
         head.addWidget(self.mode_badge, 1)
         self.add_sync_btn = button("添加同步目录", lambda: self.pick_root("sync"), "cloud", tip="接入 Windows 版 iCloud 照片同步目录（不自动下载正文）")
@@ -354,32 +354,22 @@ class ICloudDialog(QDialog):
         top_box.addWidget(self.detect_host)
         root_col.addWidget(self.top_card)
 
-        # Three-question summary cards
-        cards = QWidget()
-        cards.setFixedHeight(110)
-        cgrid = QGridLayout(cards)
-        cgrid.setContentsMargins(0, 0, 0, 0)
-        cgrid.setSpacing(9)
-        self.stat_cards = {}
-        for i, (key, title) in enumerate((
-            ("cloud", "iCloud 目录状态"),
-            ("local", "其他本地副本"),
-            ("archive", "归档目录状态"),
-            ("hint", "日期与实况提示"),
-        )):
-            card, box = panel("settingsCard", True, 4, (13, 10, 13, 11))
-            card.setFixedHeight(108)
-            box.addWidget(label(title, "tiny"))
-            val = label("—", "heading", True)
-            sub = label("", "tiny", True)
-            sub.setMinimumHeight(38)
-            sub.setAlignment(Qt.AlignLeft | Qt.AlignTop)
-            box.addWidget(val)
-            box.addWidget(sub, 1)
-            self.stat_cards[key] = (val, sub)
-            cgrid.addWidget(card, 0, i)
-            cgrid.setColumnStretch(i, 1)
+        cards, self.metrics = style.metrics([
+            ("可见项目", "ink"), ("本机可用", "success"), ("仅在云端", "note_fg"), ("待复查批次", "accent_text")
+        ])
         root_col.addWidget(cards)
+        self.stat_cards = {}
+        stats = layout(space=12)
+        for key, title in (("cloud", "目录"), ("local", "其他来源"),
+                           ("archive", "归档"), ("hint", "日期与实况")):
+            caption = label(title, "tiny")
+            stats.addWidget(caption)
+            val = label("", "tiny")
+            stats.addWidget(val, 1)
+            self.stat_cards[key] = (val, caption)
+        self.extra_stats = QWidget()
+        self.extra_stats.setLayout(stats)
+        root_col.addWidget(self.extra_stats)
 
         # Tabs
         self.tabs = QTabWidget()
@@ -396,7 +386,7 @@ class ICloudDialog(QDialog):
         root_col.addWidget(self.progress)
 
         footer = layout(space=8)
-        self.status_lbl = label("", "tiny")
+        self.status_lbl = label("仅读取本地目录状态，无需提供 Apple 账户密码。", "tiny")
         self.status_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         footer.addWidget(self.status_lbl, 1)
         self.pause_btn = button("暂停", self.toggle_pause)
@@ -406,16 +396,22 @@ class ICloudDialog(QDialog):
         footer.addWidget(self.pause_btn)
         footer.addWidget(self.stop_btn)
         self.scan_btn = button("盘点 / 复查", self.run_inventory, "refresh", "primary", "仅读取属性与占位状态，不会下载仅云端正文")
-        footer.addWidget(self.scan_btn)
+        head.addWidget(self.scan_btn)
+        self.new_batch_btn = button("新建下载批次", lambda: self.tabs.setCurrentIndex(0),
+                                    "plus", "primary", "切换到盘点与比对，勾选文件后创建批次")
+        self.new_batch_btn.hide()
         self.close_btn = button("关闭", self.reject)
         footer.addWidget(self.close_btn)
+        footer.addWidget(self.new_batch_btn)
         root_col.addLayout(footer)
 
-        self.apply_tab_style()
         self.candidates = icloud.detect_icloud_dirs()
         self.reload_state()
 
     def _on_tab_changed(self, idx):
+        self.new_batch_btn.setVisible(idx == 2)
+        self.new_batch_btn.setEnabled(not self.job)
+        self.extra_stats.setVisible(idx != 2)
         role = "primary" if idx != 2 else ""
         self.scan_btn.setProperty("role", role)
         self.scan_btn.setObjectName(role)
@@ -423,19 +419,7 @@ class ICloudDialog(QDialog):
         self.scan_btn.style().polish(self.scan_btn)
         style.refresh_icons(self)
 
-    def apply_tab_style(self):
-        t = style.palette()
-        self.tabs.setStyleSheet(f"""
-            QTabWidget::pane {{border:1px solid {t['border']}; border-radius:8px; background:{t['surface']}; top:-1px}}
-            QTabBar::tab {{background:{t['side']}; color:{t['muted']}; border:1px solid {t['border']};
-                           border-bottom:none; padding:7px 16px; margin-right:3px;
-                           border-top-left-radius:7px; border-top-right-radius:7px; font-size:14px}}
-            QTabBar::tab:selected {{background:{t['surface']}; color:{t['nav_active_fg']}; font-weight:bold}}
-            QTabBar::tab:hover:!selected {{background:{t['nav_hover']}; color:{t['text']}}}
-        """)
-
     def refresh_theme(self):
-        self.apply_tab_style()
         style.refresh_icons(self)
         self.inv_model.layoutChanged.emit()
         self.month_model.layoutChanged.emit()
@@ -507,7 +491,7 @@ class ICloudDialog(QDialog):
         self.inv_table.setAlternatingRowColors(True)
         self.inv_table.setShowGrid(False)
         self.inv_table.verticalHeader().hide()
-        self.inv_table.verticalHeader().setDefaultSectionSize(30)
+        style.table_style(self.inv_table, 38)
         self.inv_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.inv_table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.inv_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -535,7 +519,7 @@ class ICloudDialog(QDialog):
         self.month_table.setAlternatingRowColors(True)
         self.month_table.setShowGrid(False)
         self.month_table.verticalHeader().hide()
-        self.month_table.verticalHeader().setDefaultSectionSize(31)
+        style.table_style(self.month_table, 38)
         self.month_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.month_table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.month_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -555,9 +539,19 @@ class ICloudDialog(QDialog):
         page = QWidget()
         col = layout(page, True, 9, (12, 12, 12, 10))
         splitter = QSplitter(Qt.Vertical)
-        self.batch_list = QListWidget()
-        self.batch_list.setMinimumHeight(120)
-        self.batch_list.currentRowChanged.connect(self.on_batch_selected)
+        self.batch_list = QTableWidget(0, 5)
+        self.batch_list.setHorizontalHeaderLabels(["下载批次", "项目数", "已在本机", "状态", "更新于"])
+        self.batch_list.setMinimumHeight(125)
+        self.batch_list.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.batch_list.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.batch_list.setSelectionMode(QAbstractItemView.SingleSelection)
+        style.table_style(self.batch_list, 42)
+        self.batch_list.setItemDelegateForColumn(3, style.StatusBadge(self.batch_list, {
+            "已完成": "ok", "待复查": "warn"
+        }))
+        self.batch_list.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.batch_list.setColumnWidth(4, 195)
+        self.batch_list.currentCellChanged.connect(lambda row, *_: self.on_batch_selected(row))
         splitter.addWidget(self.batch_list)
 
         detail_wrap = QWidget()
@@ -570,7 +564,7 @@ class ICloudDialog(QDialog):
         self.batch_table.setAlternatingRowColors(True)
         self.batch_table.setShowGrid(False)
         self.batch_table.verticalHeader().hide()
-        self.batch_table.verticalHeader().setDefaultSectionSize(29)
+        style.table_style(self.batch_table, 38)
         self.batch_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.batch_table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.batch_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -639,6 +633,8 @@ class ICloudDialog(QDialog):
             self.detect_host.hide()
 
         self.refresh_scope_and_cards()
+        for value, caption in self.stat_cards.values():
+            caption.setToolTip(value.toolTip())
         self.reload_months_filter()
         self.refresh_inventory_view()
         self.month_model.set_rows(icloud.month_summary(self.catalog, self.current_root_id) if self.current_root_id else [])
@@ -647,6 +643,8 @@ class ICloudDialog(QDialog):
     def refresh_scope_and_cards(self):
         local_sources = self.catalog.sources(active=True)
         offline_n = sum(1 for s in local_sources if s["status"] == "离线" or not os.path.isdir(s["root"]))
+        for value in self.metrics:
+            value.setText("—")
         if not self.current_root_id:
             self.mode_badge.setText("未接入")
             self.scope_label.setText(
@@ -654,13 +652,13 @@ class ICloudDialog(QDialog):
                 "未接入时不显示“云端缺失 0 项”。"
             )
             self.stat_cards["cloud"][0].setText("未接入")
-            self.stat_cards["cloud"][1].setText("请选择同步目录或手动批次")
+            self.stat_cards["cloud"][0].setToolTip("请选择同步目录或手动批次")
             self.stat_cards["local"][0].setText(f"{len(local_sources)} 个本地来源")
-            self.stat_cards["local"][1].setText(f"离线 {offline_n} 个 · 等待接入后比对")
+            self.stat_cards["local"][0].setToolTip(f"离线 {offline_n} 个 · 等待接入后比对")
             self.stat_cards["archive"][0].setText("未选目录" if not self.archive_target else "等待比对")
-            self.stat_cards["archive"][1].setText("已下载 / 已固定不能代替独立归档")
+            self.stat_cards["archive"][0].setToolTip("已下载 / 已固定不能代替独立归档")
             self.stat_cards["hint"][0].setText("—")
-            self.stat_cards["hint"][1].setText("仅云端占位不会自动下载正文")
+            self.stat_cards["hint"][0].setToolTip("仅云端占位不会自动下载正文")
             return
 
         root = next((r for r in self.roots if r["id"] == self.current_root_id), None)
@@ -674,27 +672,29 @@ class ICloudDialog(QDialog):
 
         st = icloud.summary_stats(self.catalog, self.current_root_id)
         c, l, a = st["cloud"], st["local"], st["archive"]
+        for field, count in zip(self.metrics, (st["total"], c["downloaded"] + c["pinned"], c["cloud_only"])):
+            field.setText(f"{count:,}")
         self.stat_cards["cloud"][0].setText(f"可见 {st['total']:,} 项")
-        self.stat_cards["cloud"][1].setText(
+        self.stat_cards["cloud"][0].setToolTip(
             f"仅云端 {c['cloud_only']:,} · 下载中 {c['downloading']:,}\n"
             f"已下载 {c['downloaded']:,} · 已固定 {c['pinned']:,}"
             + (f" · 未知 {c['unknown']:,}" if c["unknown"] else "")
         )
         self.stat_cards["local"][0].setText(f"未找到 {l['missing']:,} 项")
-        self.stat_cards["local"][1].setText(
+        self.stat_cards["local"][0].setToolTip(
             f"已校验 {l['verified']:,} · 可能已有 {l['suspected']:,}\n"
             f"离线待定 {l['offline']:,} · 信息不足 {l['insufficient']:,}"
         )
         if not self.archive_target:
             self.stat_cards["archive"][0].setText("未选目录")
-            self.stat_cards["archive"][1].setText("已下载 / 已固定不能代替独立归档")
+            self.stat_cards["archive"][0].setToolTip("已下载 / 已固定不能代替独立归档")
         else:
             self.stat_cards["archive"][0].setText(f"已校验 {a['verified']:,} 项")
-            self.stat_cards["archive"][1].setText(
+            self.stat_cards["archive"][0].setToolTip(
                 f"未复制 {a['not_copied']:,} · 缺件 {a['partial']:,} · 待复核 {a['review']:,}"
             )
         self.stat_cards["hint"][0].setText(f"日期未知 {st['unknown_date']:,} 项")
-        self.stat_cards["hint"][1].setText(
+        self.stat_cards["hint"][0].setToolTip(
             f"待下载约 {media.human_size(st['cloud_only_bytes'])}"
             + (f"（另有 {st['unknown_size']} 项体积未知）" if st["unknown_size"] else "")
         )
@@ -730,7 +730,8 @@ class ICloudDialog(QDialog):
         prev = self.current_batch_id
         self.batches = icloud.list_batches(self.catalog)
         self.batch_list.blockSignals(True)
-        self.batch_list.clear()
+        self.batch_list.setRowCount(len(self.batches))
+        pending = 0
         selected_row = 0
         for i, b in enumerate(self.batches):
             if b["id"] == prev:
@@ -745,13 +746,22 @@ class ICloudDialog(QDialog):
             ]
             if st_bits:
                 parts.append(" / ".join(st_bits))
-            item = QListWidgetItem("   |   ".join(parts))
-            item.setSizeHint(QSize(500, 36))
-            item.setToolTip(f"{b['root_path']}\n筛选：{b['filter_desc'] or '自定义勾选'}\n更新：{b['updated']}")
-            self.batch_list.addItem(item)
+            downloaded = cs.get("downloaded", 0) + cs.get("pinned", 0)
+            complete = downloaded + cs.get("skipped_local", 0) == b["total_count"]
+            pending += int(not complete)
+            state = "已完成" if complete else "待复查"
+            for column, val in enumerate((b["name"], b["total_count"], downloaded, state, b["updated"])):
+                item = QTableWidgetItem(str(val))
+                item.setToolTip(f"{b['root_path']}\n筛选：{b['filter_desc'] or '自定义勾选'}\n" + "  ·  ".join(parts))
+                if column == 3:
+                    item.setForeground(QColor(style.palette()["success" if complete else "note_fg"]))
+                self.batch_list.setItem(i, column, item)
+        self.metrics[3].setText(f"{pending:,}")
+        self.metrics[3].setToolTip("所有 iCloud 目录中仍有待处理项目的批次")
+        if self.batches:
+            self.batch_list.setCurrentCell(selected_row, 0)
         self.batch_list.blockSignals(False)
         if self.batches:
-            self.batch_list.setCurrentRow(selected_row)
             self.on_batch_selected(selected_row)
         else:
             self.current_batch_id = None
@@ -1062,7 +1072,7 @@ class ICloudDialog(QDialog):
 
     def set_busy(self, busy):
         for w in (
-            self.scan_btn, self.add_sync_btn, self.add_manual_btn, self.remove_root_btn,
+            self.new_batch_btn, self.scan_btn, self.add_sync_btn, self.add_manual_btn, self.remove_root_btn,
             self.pick_target_btn, self.clear_target_btn, self.create_batch_btn,
             self.root_combo, self.detect_accept_btn,
         ):
