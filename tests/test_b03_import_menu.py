@@ -40,6 +40,17 @@ class TestB03ImportMenu(unittest.TestCase):
         self.win.deleteLater()
         self.app.processEvents()
 
+    def test_outside_click_returns_focus_without_activating_other_control(self):
+        self.win.activateWindow()
+        QTest.qWait(30)
+        QTest.mouseClick(self.win.add_btn, Qt.LeftButton)
+        self.assertTrue(self.win.import_popup.isVisible())
+        QTest.mouseClick(self.win.nav["recent"][0], Qt.LeftButton)
+        self.app.processEvents()
+        self.assertFalse(self.win.import_popup.isVisible())
+        self.assertTrue(self.win.add_btn.hasFocus())
+        self.assertEqual(self.win.tab, "all")
+
     def test_popup_geometry_exact_copy_keyboard_and_no_side_effects(self):
         # Opening, hovering, and closing must NOT invoke choose / open_transfer / open_icloud.
         with mock.patch.object(self.win, "choose") as m_choose, \

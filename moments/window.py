@@ -1,5 +1,6 @@
 from collections import Counter
 from pathlib import Path
+import gc
 import json
 import os
 from PySide6.QtCore import Qt,QEvent,QTimer,QSize,QUrl
@@ -75,8 +76,8 @@ class ImportRow(QFrame):
 
     def refresh_style(self):
         t = style.palette()
-        bg = (t["menu_selected"] if t["dark"] else t["hover"]) if self._active else "transparent"
-        ic_color = t["accent_text"] if self._active else t["muted"]
+        bg = (t["menu_selected"] if t["dark"] else t.get("import_hover", t["hover"])) if self._active else "transparent"
+        ic_color = t["accent_text"]
         title_color = t["ink"]
         sub_color = t["muted"]
         self.setStyleSheet(f"QFrame#importRow{{background:{bg};border-radius:8px;border:none;}}")
@@ -193,6 +194,10 @@ class ImportPopup(QFrame):
 
 class Window(QMainWindow):
     def __init__(self,catalog,settings=None):
+        # Bulk loading creates several long-lived objects per photo. Keep cyclic
+        # collection enabled, but avoid repeatedly walking large live indexes.
+        if gc.isenabled() and gc.get_threshold()[0] < 50000:
+            gc.set_threshold(50000, 50, 25)
         super().__init__()
         self.catalog=catalog
         self.settings=settings if settings is not None else load_settings(catalog.folder)
@@ -264,8 +269,9 @@ class Window(QMainWindow):
         self.source_btn=NavRow("管理来源","source",self.manage,"管理来源")
         self.sidebar.addWidget(self.source_btn)
         self.sidebar.addStretch()
+        left.addSpacing(6)
         left.addWidget(line())
-        left.addSpacing(8)
+        left.addSpacing(2)
         self.settings_btn=NavRow("设置","settings",self.open_settings,"外观配色、播放与偏好设置 · Ctrl+,")
         left.addWidget(self.settings_btn)
         right=layout(vertical=True,space=0)
@@ -344,6 +350,7 @@ class Window(QMainWindow):
         self.summary,strip=panel("",False,6,(3,0,0,0))
         self.type_btn=button("全部类型",None,"","typeFilter","按媒体类型筛选当前视图")
         self.type_btn.setFixedHeight(29)
+        self.type_btn.setFixedWidth(73)
         self.type_btn.setLayoutDirection(Qt.RightToLeft)
         self.type_btn.setIcon(icon("down",style.palette()["muted"]))
         self.type_btn.setIconSize(QSize(14,14))
@@ -362,6 +369,7 @@ class Window(QMainWindow):
             self.type_actions[val]=act
         self.type_btn.setMenu(self.type_menu)
         strip.addWidget(self.type_btn)
+        strip.addSpacing(8)
         self.count=label("","muted")
         strip.addWidget(self.count)
         strip.addSpacing(4)
@@ -548,11 +556,15 @@ class Window(QMainWindow):
         return b
 
     def update_nav_counts(self):
-        counts={
-            "issue":sum(1 for it in self.items if not it.missing and it.issue_category),
-            "dup":sum(1 for it in self.items if not it.missing and it.duplicates),
-            "missing":sum(1 for it in self.items if it.missing),
-        }
+        counts=dict(issue=0,dup=0,missing=0)
+        for item in self.items:
+            if item.missing:
+                counts["missing"]+=1
+            else:
+                if item.issue_category:
+                    counts["issue"]+=1
+                if item.duplicates:
+                    counts["dup"]+=1
         for key,n in counts.items():
             b,_,_=self.nav[key]
             b.set_count(n)
@@ -627,7 +639,9 @@ class Window(QMainWindow):
             lp_pop=self.import_popup.mapFromGlobal(gp)
             lp_btn=self.add_btn.mapFromGlobal(gp)
             if not self.import_popup.rect().contains(lp_pop) and not self.add_btn.rect().contains(lp_btn):
-                self.import_popup.close_popup(restore_focus=False)
+                self.import_popup.close_popup(restore_focus=True)
+                # Consume the dismissal press before the underlying control takes focus.
+                return True
         return super().eventFilter(obj,event)
 
     def resizeEvent(self,event):
@@ -673,6 +687,11 @@ class Window(QMainWindow):
         if self.busy():
             return
         dlg=ICloudDialog(self,self.catalog)
+        todo=next((b for b in dlg.batches if b["status"]!="done"),None)
+        if todo:
+            dlg.current_batch_id=todo["id"]
+            dlg.reload_batches()
+            dlg.tabs.setCurrentIndex(2)
         dlg.libraryChanged.connect(self._on_icloud_library_changed)
         dlg.openBatchRequested.connect(self.open_archive_batch)
         dlg.exec()
@@ -1008,14 +1027,14 @@ class Window(QMainWindow):
                 self.pause_btn.setText("继续")
                 self.status.setText("扫描已暂停")
 
-    def scan(self,ids=None):
+    def scan(self,ids=None,*,startup=False):
         if self.busy():
             return
         if not self.sources:
             self.items=[]
             self.filter()
             return
-        self.job=Task(self,lambda ctl:self.catalog.scan(ctl,ids))
+        self.job=Task(self,lambda ctl:self.catalog.scan(ctl,ids,revalidate=not startup))
         self.job.progress.connect(self.on_progress)
         self.job.finished.connect(self.scan_finished)
         self.pause_btn.setText("暂停")
@@ -1075,7 +1094,7 @@ class Window(QMainWindow):
             self.reload()
         elif self.startup_refresh:
             self.startup_refresh=False
-            self.scan()
+            self.scan(startup=True)
 
     def create_label(self,k,attach=False):
         name,ok=QInputDialog.getText(self,"新建相册" if k=="album" else "新建标签","请输入名称")
@@ -1122,12 +1141,21 @@ class Window(QMainWindow):
             menu.addSeparator()
         menu.exec(self.cursor().pos())
 
+    def _confirm_hidden(self):
+        outside=len(self.grid.selected.difference(it.id for it in self.grid.data))
+        return not outside or confirm(self,"核对选择范围",
+            f"有 {outside} 项在当前视图之外。要同时修改这些项目吗？","修改全部选中项")
+
     def apply_label(self,lid,add):
+        if not self._confirm_hidden():
+            return
         self.catalog.annotate(self.chosen(),lid,add)
         self.status.setText("已更新  ·  "+self.nav[lid][1])
         self.filter(False)
 
     def favorite(self,items=None):
+        if not items and not self._confirm_hidden():
+            return
         items=items or self.chosen()
         if not items:
             return
@@ -1135,6 +1163,8 @@ class Window(QMainWindow):
         self.filter(False)
 
     def correct(self):
+        if not self._confirm_hidden():
+            return
         items=self.chosen()
         if not items:
             return
@@ -1154,6 +1184,8 @@ class Window(QMainWindow):
             self.status.setText("没有可撤销的校时")
 
     def pair(self,reset=False,ignore=False):
+        if not self._confirm_hidden():
+            return
         items=self.chosen()
         if not items or self.busy():
             return
@@ -1311,6 +1343,10 @@ class Window(QMainWindow):
                 warn(self,exc)
 
     def archive(self):
+        if self.timer.isActive():
+            self.timer.stop()
+            self.filter()
+            return
         if self.busy() or self.tab=="missing":
             return
         items=self.chosen() if self.grid.selected else self.grid.data
@@ -1376,12 +1412,12 @@ class Window(QMainWindow):
     def closeEvent(self,event):
         if hasattr(self,"import_popup") and self.import_popup.isVisible():
             self.import_popup.close_popup(restore_focus=False)
-        if self.job or self.loading or self.geocoding or self.archive_center.is_busy():
+        if self.job or self.loading or self.geocoding or self.archive_center.is_busy() or self.archive_center._retiring_jobs:
             if self.geocoding:
                 self.geocoding.control.cancel.set()
             if self.job:
                 self.job.control.cancel.set()
-            self.archive_center.shutdown()
+            self.archive_center.shutdown(wait=False)
             self.status.setText("正在安全结束任务…")
             event.ignore()
             QTimer.singleShot(400,self.close)

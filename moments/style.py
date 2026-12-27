@@ -12,7 +12,7 @@ THEMES = {
         nav_active_fg="#174e9a", flat_active_bg="#d3e6ff", flat_active_fg="#1b519d",
         canvas="#f9fcff", surface="#ffffff", side="#e9f3ff", toolbar="#e2efff", status="#eff6ff",
         border="#d6e7fb", input_border="#ccdef4", border_strong="#91b9ea", focus_border="#3771ce",
-        hover="#eef6ff", nav_hover="#dbeaff", pressed="#d5e7ff", menu_selected="#dfedff", menu_selected_fg="#154990",
+        hover="#eef6ff", import_hover="#edf5ff", nav_hover="#dbeaff", pressed="#d5e7ff", menu_selected="#dfedff", menu_selected_fg="#154990",
         ink="#142e51", text="#193557", flat_fg="#344f76", muted="#506989",
         tooltip_bg="#193757", tooltip_fg="#ffffff",
         note_bg="#fff6e7", note_fg="#885115",
@@ -419,7 +419,7 @@ def theme(app: QApplication, name="sky"):
     QPushButton#primary:hover{{background:{t['accent_hover']};border-color:{t['accent_hover']}}}
     QPushButton#primary:disabled{{background:{t['primary_disabled_bg']};border-color:{t['primary_disabled_bg']};color:{t['primary_disabled_fg']}}}
     QPushButton#flat,QPushButton#nav{{background:transparent;border:1px solid transparent}}
-    QPushButton#typeFilter{{background:transparent;border:1px solid transparent;border-radius:6px;padding:3px 4px 3px 2px;min-height:21px;max-height:29px;font-size:14px;color:{t['text']}}}
+    QPushButton#typeFilter{{background:transparent;border:1px solid transparent;border-radius:6px;padding:3px 0px;min-height:21px;max-height:29px;font-size:14px;color:{t['text']}}}
     QPushButton#typeFilter:hover,QPushButton#typeFilter:pressed{{background:{t['hover']};border-color:transparent}}
     QPushButton#typeFilter:focus{{border:1px solid {t['focus_border']}}}
     QPushButton#typeFilter::menu-indicator{{width:0px}}
@@ -474,10 +474,23 @@ def nav_separator():
     wrap=QWidget()
     wrap.setFixedHeight(17)
     lay=QVBoxLayout(wrap)
-    lay.setContentsMargins(8,9,8,7)
+    lay.setContentsMargins(0,8,0,8)
     lay.setSpacing(0)
     lay.addWidget(line())
     return wrap
+
+
+class _NavTitle(QLabel):
+    def __init__(self, name):
+        super().__init__(name)
+        self.name = name
+
+    def fit_title(self):
+        self.setText(self.fontMetrics().elidedText(self.name, Qt.ElideRight, self.width()))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit_title()
 
 
 class NavRow(QPushButton):
@@ -504,7 +517,7 @@ class NavRow(QPushButton):
         self._icon_lbl.setFixedSize(17, 17)
         self._icon_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
         row.addWidget(self._icon_lbl)
-        self._title_lbl = QLabel(text)
+        self._title_lbl = _NavTitle(text)
         self._title_lbl.setTextFormat(Qt.PlainText)
         self._title_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
         self._title_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -536,6 +549,8 @@ class NavRow(QPushButton):
         self._count = int(n or 0)
         txt = f"{self._count:,}" if self._count > 0 else ""
         self._badge_lbl.setText(txt)
+        self._badge_lbl.setVisible(bool(txt))
+        self.layout().setSpacing(6 if len(txt) >= 7 else 10)
         full = f"{self._raw_name}（{self._count:,} 项）" if self._count > 0 else self._raw_name
         acc = f"{self._raw_name} {self._count:,}" if self._count > 0 else self._raw_name
         self.setToolTip(full)
@@ -548,6 +563,7 @@ class NavRow(QPushButton):
             self._chevron_lbl.hide()
         else:
             self._chevron_lbl.show()
+            self._badge_lbl.hide()
             self._badge_lbl.setText("")
         self.refresh_style()
 
@@ -565,7 +581,7 @@ class NavRow(QPushButton):
             self._icon_lbl.setPixmap(icon(self._glyph, icon_fg).pixmap(17, 17))
         self._title_lbl.setFont(font(15, bold=checked))
         self._title_lbl.setStyleSheet(f"color:{fg};background:transparent;")
-        self._title_lbl.setText(self._title_lbl.fontMetrics().elidedText(self._raw_name, Qt.ElideRight, max(40, self._title_lbl.width() or 110)))
+        self._title_lbl.fit_title()
         self._badge_lbl.setFont(font(13, bold=checked))
         self._badge_lbl.setStyleSheet(f"color:{badge_fg};background:transparent;")
         if self._chevron is not None:

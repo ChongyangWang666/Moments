@@ -92,7 +92,7 @@ class TestA04FullBaseline(unittest.TestCase):
             self.assertEqual(out["result"]["copied"], 1)
         finally:
             win.close()
-            self._wait(lambda: not win.grid.jobs)
+            self._wait(lambda: not win.isVisible() and not win.grid.jobs)
             win.deleteLater()
             self.app.processEvents()
 
@@ -152,7 +152,7 @@ class TestA04FullBaseline(unittest.TestCase):
             self.assertTrue(out["result"]["cursor_advanced"])
         finally:
             win.close()
-            self._wait(lambda: not win.grid.jobs)
+            self._wait(lambda: not win.isVisible() and not win.grid.jobs)
             win.deleteLater()
             self.app.processEvents()
 
