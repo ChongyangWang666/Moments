@@ -96,7 +96,9 @@ class TestArchiveStatus(unittest.TestCase):
         self.assertFalse(off_res["online"])
         self.assertTrue(off_res["is_snapshot"])
         self.assertEqual(off_res["checked_at"], checked_at)
-        self.assertEqual(off_res["counts"][astat.STATUS_VERIFIED], 1)
+        self.assertEqual(off_res["counts"][astat.STATUS_VERIFIED], 0)
+        self.assertEqual(sum(r["previous_status"] == astat.STATUS_VERIFIED for r in off_res["rows"]), 1)
+        self.assertEqual(off_res["counts"][astat.STATUS_REVIEW], len(off_res["rows"]))
 
         # Reconnect same path with a DIFFERENT volume serial -> must block and require re-confirmation.
         offline_dir.rename(fx["dst_x"])

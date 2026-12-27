@@ -309,6 +309,8 @@ class Item:
 
     @property
     def available(self):
+        if len(self.parts) == 1:
+            return bool(self.main.available)
         return all(f.available for f in self.parts)
 
     @property
@@ -317,6 +319,8 @@ class Item:
 
     @property
     def duplicates(self):
+        if not self.copies:
+            return 0
         return sum(1 for f in self.copies if not f.missing and any(f.kind==p.kind for p in self.parts))
 
     @property
@@ -361,7 +365,7 @@ class Item:
             return "live"
         if not self.stamp:
             return "date"
-        if any(f.error for f in self.parts):
+        if self.main.error or (len(self.parts) > 1 and self.parts[1].error):
             return "error"
         return ""
 
@@ -392,11 +396,19 @@ def group_files(files, aliases=None):
         for old,new in aliases.items():
             if old not in by_id and new in by_id:
                 by_id[old]=by_id[new]
+    # Only shared stems need the second lookup for possible Live Photo pairs.
+    shared = set()
     for item in primary.values():
-        for stem in {f.stem for f in item.files}:
-            stems[stem].append(item)
+        if item.copies:
+            for stem in {f.stem for f in item.files}:
+                stems[stem].append(item)
+        else:
+            stems[item.main.stem].append(item)
         if item.main.cid:
             cids[item.main.cid].append(item)
+    for neighbors in stems.values():
+        if len(neighbors) > 1:
+            shared.update(it.id for it in neighbors)
     paired, blocked = set(), set()
     def pair(a, b):
         if a.id in paired or b.id in paired or a.kind == b.kind:
@@ -411,6 +423,8 @@ def group_files(files, aliases=None):
             by_id[f.id] = photo
 
     for item in primary.values():
+        if not item.main.partner and not item.copies:
+            continue
         decisions = {f.partner for f in item.files if f.partner}
         if decisions:
             blocked.add(item.id)
@@ -453,6 +467,9 @@ def group_files(files, aliases=None):
             f = item.main
             if f.cid:
                 item.warning = ("缺动态片段" if f.kind == "photo" else "缺静图") if len(cids[f.cid]) == 1 else "配对待确认"
+            if item.id not in shared:
+                out.append(item)
+                continue
             candidates = [o for o in stems[f.stem] if o.id not in paired and o.id not in blocked
                           and o.kind != f.kind and (o.main.duration or f.duration) <= 10]
             if len(candidates) == 1:
@@ -529,6 +546,13 @@ CREATE TABLE IF NOT EXISTS icloud_batch_items(
 """
 
 
+def apply_schema(db, script):
+    # executescript commits the pending transaction even when a later migration fails.
+    for statement in script.split(";"):
+        if statement.strip():
+            db.execute(statement)
+
+
 class Catalog:
     def __init__(self, directory):
         self.folder = Path(directory)
@@ -536,7 +560,8 @@ class Catalog:
         self.path = self.folder / "library.sqlite3"
         with self.db() as db:
             db.execute("PRAGMA journal_mode=WAL")
-            db.executescript(SCHEMA)
+            db.execute("BEGIN IMMEDIATE")
+            apply_schema(db, SCHEMA)
             # Additive migration preserves 0.1 catalogs and their user edits.
             for table,fields in {
                 "icloud_roots":{"compared_target":"TEXT"},
@@ -643,13 +668,14 @@ class Catalog:
                 JOIN files a ON a.id=old.partner JOIN files b ON a.sha=b.sha AND a.kind=b.kind
                 WHERE old.partner>0 AND a.sha<>'' AND b.trashed=0 AND b.source IN
                 (SELECT id FROM sources WHERE enabled=1) GROUP BY old.partner""")}
+            db.row_factory = None
             for row in db.execute(f"SELECT {cols} FROM files WHERE trashed=0 AND source IN (SELECT id FROM sources WHERE enabled=1) ORDER BY id"):
                 f = File(*row)
                 if f.id in tags:
                     f.labels = tags[f.id]
                 if f.source in offline:
                     f.available=0
-                if f.source in roots and not any(normalized(f.path).startswith(p) for p in excluded[f.source]):
+                if f.source in roots and (not excluded[f.source] or not normalized(f.path).startswith(tuple(excluded[f.source]))):
                     files.append(f)
         return group_files(files,aliases)
 
@@ -775,7 +801,7 @@ class Catalog:
                  WHERE b.sha<>'' AND b.{field_name}={default} AND b.trashed=0""")
         return affected
 
-    def scan(self, control, ids=None):
+    def scan(self, control, ids=None, *, revalidate=True):
         from . import archive_status
         roots = self.sources()
         batch = datetime.now().isoformat(" ", timespec="seconds")
@@ -784,6 +810,19 @@ class Catalog:
         changed_fids = set()
         changed_keys = set()
         with self.db() as db:
+            # Only re-hash unchanged metadata for originals backing trusted snapshots.
+            verified = {}
+            snapshots = db.execute(
+                "SELECT evidence_json FROM archive_target_status WHERE status IN ('verified','partial')"
+            ) if revalidate else ()
+            for row in snapshots:
+                control.check()
+                try:
+                    for part in json.loads(row[0]).get("components", []):
+                        if part.get("sha"):
+                            verified[part["file_id"]] = part["sha"]
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    continue
             for src in roots:
                 if ids is not None and src["id"] not in ids:
                     continue
@@ -849,7 +888,17 @@ class Catalog:
                                 key = normalized(path)
                                 old = previous.get(key)
                                 ident=identity(st)
-                                if old and old["ident"]==ident and not old["trashed"] and old["size"] == st.st_size and old["modified"] == st.st_mtime_ns and not old["error"]:
+                                unchanged = (old and old["ident"] == ident and not old["trashed"]
+                                             and old["size"] == st.st_size and old["modified"] == st.st_mtime_ns and not old["error"])
+                                if unchanged and old["id"] in verified:
+                                    try:
+                                        unchanged = verified_digest(path, control.check, size=st.st_size,
+                                            modified=st.st_mtime_ns, ident=ident) == verified[old["id"]]
+                                    except OSError:
+                                        changed_fids.add(old["id"])
+                                        errors.append(str(path))
+                                        continue
+                                if unchanged:
                                     touched.append((token,old["id"]))
                                 else:
                                     info = media.metadata(path)

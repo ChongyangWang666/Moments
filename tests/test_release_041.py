@@ -3,6 +3,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 from contextlib import closing
 from pathlib import Path
 
@@ -100,13 +101,19 @@ class TestRelease041Upgrade(unittest.TestCase):
         db_dir.mkdir()
         cat = Catalog(db_dir)
         trow = astat.ensure_target(cat, self.dst)
-        # Drop `active`, inject an invalid ALTER failure check via read-only savepoint rollback simulation.
-        with closing(sqlite3.connect(cat.path)) as conn:
-            conn.execute("BEGIN")
-            conn.execute("INSERT INTO archive_meta(key, value) VALUES('rollback_probe', 'tmp')")
-            conn.rollback()
-            row = conn.execute("SELECT value FROM archive_meta WHERE key='rollback_probe'").fetchone()
-            self.assertIsNone(row)
+        with cat.db() as db:
+            db.execute("ALTER TABLE archive_targets DROP COLUMN active")
+
+        def fail_after_alter(db):
+            self.assertIn("active", {r[1] for r in db.execute("PRAGMA table_info(archive_targets)")})
+            raise sqlite3.OperationalError("injected migration failure")
+
+        with patch.object(ahist, "ensure_schema", fail_after_alter):
+            with self.assertRaisesRegex(sqlite3.OperationalError, "injected"):
+                Catalog(db_dir)
+        with closing(sqlite3.connect(cat.path)) as db:
+            self.assertNotIn("active", {r[1] for r in db.execute("PRAGMA table_info(archive_targets)")})
+        cat = Catalog(db_dir)
         self.assertEqual(astat.get_target(cat, trow["id"])["root"], str(self.dst))
 
 

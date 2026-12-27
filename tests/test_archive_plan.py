@@ -108,7 +108,7 @@ class TestArchivePlan(unittest.TestCase):
         still(clean_src / "old_pair.JPG", "2020:03:03 07:00:00", index=4)
         cat2.scan(self.ctl)
         p_all = archive.prepare_for_mode(cat2, dst_a, self.ctl, mode=archive.MODE_ALL, source_id=sid)
-        self.assertTrue(p_all.will_advance_cursor)
+        self.assertFalse(p_all.will_advance_cursor)
         res_all = archive.execute(cat2, p_all, self.ctl)
         # base_live lacks MOV so it's pending -> cursor must NOT advance yet!
         self.assertFalse(res_all["cursor_advanced"])
@@ -151,11 +151,13 @@ class TestArchivePlan(unittest.TestCase):
         still(clean_src / "late_live.JPG", "2021:07:07 10:00:00", cid=live_late_cid, index=7)
         cat2.scan(self.ctl)
         late_it = next(it for it in astat.scope_items(cat2, source_id=sid) if Path(it.main.path).name == "late_live.JPG")
-        # Copy still manually to archive dir (simulating earlier partial save) and advance cursor with base items
+        # Treat the still as standalone until its missing counterpart arrives.
         late_dest_dir = dst_a / "2021" / "07"
-        late_dest_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(clean_src / "late_live.JPG", late_dest_dir / "late_live.JPG")
-        astat.advance_cursors(cat2, astat.ensure_target(cat2, dst_a)["id"], [sid], astat.current_max_import_seq(cat2), batch_id=res_inc2["batch_id"])
+        with cat2.db() as db:
+            db.execute("UPDATE files SET partner=-1 WHERE id=?", (late_it.main.id,))
+        baseline = archive.prepare_for_mode(cat2, dst_a, self.ctl, mode=archive.MODE_ALL, source_id=sid)
+        self.assertTrue(archive.execute(cat2, baseline, self.ctl)["cursor_advanced"])
+        cat2.pair(next(it for it in cat2.all_items() if it.id == late_it.id), reset=True)
         clip(clean_src / "late_live.MOV", live_late_cid, index=7, seconds=1)
         cat2.scan(self.ctl)
         astat.verify_target(cat2, dst_a, self.ctl, source_id=sid)

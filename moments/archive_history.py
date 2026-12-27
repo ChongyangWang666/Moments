@@ -133,7 +133,8 @@ def new_batch_id() -> str:
 
 def ensure_schema(db):
     """Idempotent migration creating the three archive history tables."""
-    db.executescript(ARCHIVE_HISTORY_SCHEMA)
+    from .library import apply_schema
+    apply_schema(db, ARCHIVE_HISTORY_SCHEMA)
 
 
 def _recompute_counts(db, batch_id: str) -> dict:

@@ -44,6 +44,7 @@ class Copy:
     dest: Path
     sha: str = ""
     skip: bool = False
+    guard: object = None
 
 
 @dataclass(slots=True)
@@ -57,6 +58,7 @@ class Entry:
     needs_group_rename: bool = False
     rename_suffix: str = ""
     extra_bytes: int = 0
+    digests: dict = field(default_factory=dict)
 
     @property
     def action(self):
@@ -81,6 +83,8 @@ class Plan:
     parent_batch_id: str = ""
     target_id: int = 0
     target_uid: str = ""
+    target_dir_ident: str = ""
+    component_sets: dict = field(default_factory=dict)
     target_volume: str = ""
     target_volume_serial: str = ""
     free_bytes: int = -1
@@ -110,6 +114,7 @@ class Plan:
             and bool(self.source_ids)
             and self.has_baseline
             and bool(self.entries)
+            and all(e.copies and not e.partial and not e.reason for e in self.entries)
         )
 
     def month_groups(self):
@@ -303,6 +308,54 @@ def _find_free_group(folder, base, files, endings, reserved, control, checksums,
     return 0, []
 
 
+def _components(item, allowed):
+    return tuple(sorted((f.id, f.source, f.kind, f.ident, f.size, f.modified, f.partner)
+                        for f in item.files + item.extras if f.source in allowed and not f.missing))
+
+
+def _changed_groups(catalog, plan):
+    if not plan.component_sets:
+        return set()
+    wanted = set(plan.component_sets)
+    allowed = set(plan.source_ids)
+    for item in catalog.all_items():
+        parts = _components(item, allowed)
+        for fid, *_ in parts:
+            if fid in wanted and parts == plan.component_sets[fid]:
+                wanted.discard(fid)
+    return wanted
+
+
+def _freeze_versions(plan, control, allowed):
+    for entry in plan.entries:
+        item = entry.item
+        components = _components(item, allowed)
+        if components and not entry.reason:
+            plan.component_sets[components[0][0]] = components
+        if entry.reason:
+            for f in item.parts + item.extras:
+                if f.source not in allowed or not f.available or f.missing:
+                    continue
+                try:
+                    entry.digests[f.id] = archive_status.verified_digest(
+                        f.path, control.check, size=f.size, modified=f.modified, ident=f.ident)
+                except OSError:
+                    continue
+            continue
+        try:
+            for c in entry.copies:
+                f = c.source
+                digest = archive_status.verified_digest(f.path, control.check, size=f.size,
+                                                        modified=f.modified, ident=f.ident)
+                if (c.sha and c.sha != digest) or (f.sha and f.sha != digest):
+                    raise OSError("源文件已变更，请重新扫描")
+                c.sha = digest
+                entry.digests[f.id] = digest
+        except OSError as exc:
+            entry.reason = f"暂缓 · {exc}"
+            entry.copies.clear()
+
+
 def prepare(
     catalog: Catalog,
     items,
@@ -348,6 +401,7 @@ def prepare(
         parent_batch_id=parent_batch_id or "",
         target_id=target_row["id"],
         target_uid=target_row["uid"],
+        target_dir_ident=target_row["dir_ident"],
         target_volume=target_row["volume"],
         target_volume_serial=target_row["volume_serial"],
         free_bytes=free_bytes,
@@ -381,7 +435,10 @@ def prepare(
         if all(within(f.path, root) for f in files) and not source_ids and not item.scope:
             entry.reason = "已位于归档目录"
             continue
-        files = [archive_status._ordinary_copy(f, item.files + item.extras, item_allowed, str(root)) for f in files]
+        # Retry resolution has already checked the exact bytes of each candidate.
+        # A stale catalog hash must not substitute a different duplicate here.
+        if not parent_batch_id:
+            files = [archive_status._ordinary_copy(f, item.files + item.extras, item_allowed, str(root)) for f in files]
         if any(f.source not in item_allowed for f in files):
             entry.reason = "所选来源中缺少可用原文件"
             continue
@@ -514,6 +571,7 @@ def prepare(
                 entry.reason = "重名过多"
         except OSError as exc:
             entry.reason = f"暂缓 · {exc}"
+    _freeze_versions(plan, control, scope_allowed)
     return plan
 
 
@@ -546,23 +604,8 @@ def _candidate_matches_snapshot(
         if actual_sha == expected_sha:
             return True, False, actual_sha
         return False, True, actual_sha
-    # No digest recorded in snapshot: require strong file identity + size + modified match.
-    snap_ident = cs.get("ident") or ""
-    if not snap_ident:
-        return False, False, ""
-    try:
-        st = media.local_stat(f.path)
-    except OSError:
-        return False, False, ""
-    actual_ident = archive_status.identity(st)
-    if (
-        actual_ident == snap_ident
-        and st.st_size == cs.get("size")
-        and st.st_mtime_ns == cs.get("modified")
-        and (not cs.get("source_id") or f.source == cs["source_id"])
-    ):
-        return True, False, ""
-    return False, True, ""
+    # Metadata alone cannot distinguish an in-place rewrite with restored timestamps.
+    return False, False, ""
 
 
 def _resolve_batch_items(
@@ -600,10 +643,12 @@ def _resolve_batch_entries(
     ord_ids = archive_status.ordinary_source_ids(catalog)
     all_now = catalog.all_items()
     files_by_kind_size = {}
+    groups_by_id = {}
     files_by_id = {}
     files_by_path = {}
     for it in all_now:
         for f in it.files + it.extras:
+            groups_by_id[f.id] = it
             files_by_id[f.id] = f
             files_by_path[normalized(f.path)] = f
             if f.source in ord_ids and not f.missing:
@@ -644,6 +689,9 @@ def _resolve_batch_entries(
                 or (bf_match.get("dest_sha") if bf_match else "")
                 or ""
             )
+            if not expected_sha:
+                fail_reason = "无法确认原文件（缺少历史摘要，请重新选择并预览）"
+                break
             # Build candidate pool: check original path/id first, then same (kind, size) in allowed ordinary sources.
             cands = []
             seen_ids = set()
@@ -684,16 +732,12 @@ def _resolve_batch_entries(
                 else:
                     fail_reason = "无法确认原文件（原文件缺失或不可读，请重新选择并预览）"
                 break
-            # Prefer original path/source copy when multiple identical copies exist.
-            chosen_f = max(
-                hits,
-                key=lambda x: (
-                    bool(cs.get("source_path") and normalized(x.path) == normalized(cs["source_path"])),
-                    bool(cs.get("source_id") and x.source == cs["source_id"]),
-                    x.available,
-                    -x.id,
-                ),
-            )
+            exact = [f for f in hits if normalized(f.path) == normalized(cs.get("source_path", ""))
+                     and f.source == cs.get("source_id")]
+            if len(hits) > 1 and len(exact) != 1:
+                fail_reason = "无法确认原文件（存在多个候选，请重新选择并预览）"
+                break
+            chosen_f = (exact or hits)[0]
             if role == "extra":
                 matched_extras.append(chosen_f)
             else:
@@ -702,9 +746,21 @@ def _resolve_batch_entries(
         if fail_reason or not matched_parts:
             unresolved.append((si, fail_reason or "无法确认原文件"))
             continue
+        # A historical still must not silently become a partial Live Photo,
+        # and a new sidecar must not be dropped on retry.
+        group = groups_by_id[matched_parts[0].id]
+        sources = {scope} if scope else ord_ids
+        if (any(groups_by_id[f.id] is not group for f in matched_parts + matched_extras)
+                or {f.kind for f in group.files if f.source in sources and not f.missing}
+                != {f.kind for f in matched_parts}
+                or {f.id for f in group.extras if f.source in sources and not f.missing}
+                != {f.id for f in matched_extras}):
+            unresolved.append((si, "组件集合已变化，请重新选择并预览"))
+            continue
         # Ensure photo precedes video for Live Photos.
         matched_parts.sort(key=lambda x: (x.kind != "photo", x.id))
-        rebuilt = Item(matched_parts, [], matched_extras, "", 0, scope)
+        others = [f for f in group.files if f not in matched_parts]
+        rebuilt = Item(matched_parts, others, matched_extras, group.warning, 0, scope)
         resolved.append(rebuilt)
     return batch, resolved, unresolved
 
@@ -759,10 +815,11 @@ def prepare_for_mode(
         if pvol and tvol and pvol != tvol:
             raise ValueError("原目标磁盘卷已变化，已阻止写入")
 
-    if mode in (MODE_RETRY_FAILED, MODE_RESUME_INCOMPLETE):
+    pending_retry = bool(parent_batch_id and mode == MODE_MANUAL)
+    if mode in (MODE_RETRY_FAILED, MODE_RESUME_INCOMPLETE) or pending_retry:
         if not parent_batch_id:
             raise ValueError("缺少原批次编号")
-        wanted = "failed" if mode == MODE_RETRY_FAILED else "unexecuted"
+        wanted = "pending" if pending_retry else ("failed" if mode == MODE_RETRY_FAILED else "unexecuted")
         batch, items, unresolved = _resolve_batch_entries(catalog, parent_batch_id, wanted, control)
         opts = batch.get("options") or {}
         plan = prepare(
@@ -772,7 +829,7 @@ def prepare_for_mode(
             partial=partial or bool(opts.get("partial")),
             allow_group_rename=allow_group_rename,
             mode=mode,
-            entry_point=("retry" if mode == MODE_RETRY_FAILED else "resume"),
+            entry_point=("resume" if mode == MODE_RESUME_INCOMPLETE else "retry"),
             source_ids=ord_ids,
             cutoff_seq=cutoff_seq,
             full_scope=False,
@@ -806,8 +863,7 @@ def prepare_for_mode(
         )
     )
     if eff_sel_mode == SCOPE_FULL and selected_items is not None:
-        # Caller explicitly declared full scope: compute authoritative list from catalog instead of trusting subset.
-        selected_items = None
+        raise ValueError("手选列表与全范围标记冲突，请重新预览")
 
     if selected_items is not None:
         if source_id:
@@ -923,6 +979,8 @@ def _copy_verified(c, control, report):
         c.sha = actual_sha
         os.utime(temp, ns=(f.modified, f.modified))
         control.check()
+        if c.guard:
+            c.guard()
         # On Windows rename is atomic and refuses to replace an existing file.
         if os.name == "nt":
             os.rename(temp, dest)
@@ -977,10 +1035,10 @@ def _item_planned_spec(entry: Entry, root: Path) -> dict:
             modified=f.modified,
             ident=f.ident,
             cid=f.cid,
-            sha=f.sha or "",
+            sha=entry.digests.get(f.id, ""),
             skip=False,
         )
-        for f in item.parts
+        for f in item.parts + item.extras
     ]
     return dict(
         item_ref=str(item.id),
@@ -1066,20 +1124,16 @@ def execute(
         batch_id=batch_id, written_files=0, written_bytes=0, scan_warning="",
         cursor_advanced=False,
     )
-    # Capture current verified version digests BEFORE persisting the batch so later retries
-    # can detect same-size / same-mtime replacements even for files that failed before copying.
-    for e in plan.entries:
-        if e.reason:
-            continue
-        for c in e.copies:
-            if not c.sha and not c.source.sha and c.source.available:
-                try:
-                    st = media.local_stat(c.source.path)
-                    c.sha = archive_status.verified_digest(
-                        c.source.path, control.check, size=st.st_size, modified=st.st_mtime_ns
-                    )
-                except OSError:
-                    pass
+    def guard():
+        if (target_row["dir_ident"] != plan.target_dir_ident
+                or not archive_status.target_matches(target_row, vfn)):
+            raise OSError("目标卷身份已变化或目录已替换，已停止后续写入")
+
+    guard()
+    if _changed_groups(catalog, plan):
+        raise ValueError("原件或组件集合已变化，请重新预览")
+    options = dict(options or {})
+    options.pop("coverage_v2", None)
     planned_specs = [_item_planned_spec(e, root) for e in plan.entries]
     item_ids, file_ids_by_item = archive_history.create_batch(
         catalog,
@@ -1132,10 +1186,7 @@ def execute(
                 control.check()
                 if not root.is_dir():
                     raise OSError("目标磁盘已断开，已停止后续写入")
-                cur_vol = vfn(root)
-                if ((target_row["volume_serial"] and cur_vol.get("serial") and cur_vol["serial"] != target_row["volume_serial"])
-                        or (target_row["volume"] and cur_vol.get("dev") and cur_vol["dev"] != target_row["volume"])):
-                    raise OSError("目标卷身份已变化，已停止后续写入")
+                guard()
                 folder = entry_obj.copies[0].dest.parent
                 safe_folder(catalog, folder, root)
                 folder.mkdir(exist_ok=True, parents=True)
@@ -1143,13 +1194,18 @@ def execute(
                 for c, bf_id in zip(entry_obj.copies, bf_ids):
                     control.check()
                     try:
+                        guard()
+                        c.guard = guard
                         msg = _copy_verified(c, control, report)
+                        guard()
                     except Stopped:
                         archive_history.update_file(catalog, bf_id, status="unexecuted", error="已停止")
                         raise
                     except (OSError, ValueError) as fexc:
                         archive_history.update_file(catalog, bf_id, status="failed", error=str(fexc))
                         raise
+                    finally:
+                        c.guard = None
                     now_ts = datetime.now().isoformat(" ", timespec="seconds")
                     archive_history.update_file(
                         catalog, bf_id,
@@ -1207,6 +1263,10 @@ def execute(
     for k in ("copied", "existing", "partial", "pending", "failed", "unexecuted", "written_files", "written_bytes"):
         result[k] = final_counts[k]
 
+    if not archive_status.target_matches(target_row, vfn):
+        result["scan_warning"] = "目标身份发生变化，已停止写入和回扫，请重新核对"
+        archive_history.set_scan_result(catalog, batch_id, source_id=0, scan_warning=result["scan_warning"])
+        return result
     if result["copied"] or result["existing"] or result["partial"]:
         control.progress("正在关联归档目录", force=True)
         sid = catalog.register_archive(root)
@@ -1222,7 +1282,7 @@ def execute(
             result["scan_warning"] = warning
             result["first_error"] = result["first_error"] or warning
             archive_history.set_scan_result(catalog, batch_id, source_id=sid, scan_warning=warning)
-    _finalize_cursor_if_eligible(catalog, plan, target_row, result, mode)
+    _finalize_cursor_if_eligible(catalog, plan, target_row, result, mode, vfn)
     return result
 
 
@@ -1296,9 +1356,9 @@ def _can_advance_cursor(catalog: Catalog, plan: Plan, target_row: dict, result: 
     return True
 
 
-def _finalize_cursor_if_eligible(catalog, plan, target_row, result, mode):
-    if _can_advance_cursor(catalog, plan, target_row, result, mode):
-        archive_status.advance_cursors(
-            catalog, target_row["id"], plan.source_ids, getattr(plan, "cutoff_seq", 0), result["batch_id"]
+def _finalize_cursor_if_eligible(catalog, plan, target_row, result, mode, volume_fn):
+    if _can_advance_cursor(catalog, plan, target_row, result, mode) and not _changed_groups(catalog, plan):
+        result["cursor_advanced"] = archive_status.advance_cursors(
+            catalog, target_row["id"], plan.source_ids, plan.cutoff_seq, result["batch_id"],
+            target=target_row, volume_fn=volume_fn,
         )
-        result["cursor_advanced"] = True

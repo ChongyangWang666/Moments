@@ -95,7 +95,8 @@ CREATE TABLE IF NOT EXISTS archive_cursors(
 
 def ensure_schema(db):
     """Idempotent additive migration for archive status tracking and persistent import_seq."""
-    db.executescript(ARCHIVE_STATUS_SCHEMA)
+    from .library import apply_schema
+    apply_schema(db, ARCHIVE_STATUS_SCHEMA)
     file_cols = {r[1] for r in db.execute("PRAGMA table_info(files)")}
     if "import_seq" not in file_cols:
         db.execute("ALTER TABLE files ADD COLUMN import_seq INTEGER DEFAULT 0")
@@ -262,6 +263,12 @@ def check_target_safety(catalog: Catalog, path, *, require_exists: bool = False)
 
 def item_key(item: Item) -> str:
     """Stable item identity derived from component roles and content evidence."""
+    if len(item.parts) == 1 and not item.copies and item.main.kind in ("photo", "video"):
+        f = item.main
+        if f.sha:
+            return f"{f.kind}|{f.kind}:sha:{f.sha}"
+        if f.ident:
+            return f"{f.kind}|{f.kind}:id:{f.ident}:{f.size}"
     tokens = []
     for role in ("photo", "video"):
         role_files = [f for f in item.parts if f.kind == role]
@@ -345,6 +352,20 @@ def _identity_mismatch(row: dict, info: dict) -> bool:
     if row["dir_ident"] and info.get("dir_ident") and row["dir_ident"] != info["dir_ident"]:
         return True
     return False
+
+
+def target_matches(target, volume_fn=None):
+    try:
+        info = (volume_fn or volume_info)(target["root"])
+    except OSError:
+        return False
+    if not target.get("confirmed") or not target.get("active", 1):
+        return False
+    if not target.get("dir_ident") or not info.get("dir_ident"):
+        return False
+    if target.get("volume_serial") and not info.get("serial"):
+        return False
+    return not _identity_mismatch(target, info)
 
 
 def ensure_target(catalog: Catalog, path, *, label: str = "", volume_fn=None, confirm_identity: bool = False) -> dict:
@@ -445,6 +466,16 @@ def is_cursor_reliable(catalog: Catalog, cursor_row: dict | None) -> bool:
         b = db.execute("SELECT * FROM archive_batches WHERE batch_id=?", (bid,)).fetchone()
     if not b:
         return False
+    try:
+        proof = json.loads(b["options_json"]).get("coverage_v2", {})
+        if (proof.get("target") != b["target_uid"] or b["target_id"] != cursor_row["target_id"]
+                or cursor_row["source_id"] not in proof.get("sources", [])
+                or b["cutoff_seq"] != cursor_row["last_import_seq"]
+                or b["mode"] not in ("all", "since_last")
+                or b["planned_count"] <= 0 or b["planned_count"] != b["copied_count"] + b["existing_count"]):
+            return False
+    except (TypeError, ValueError, AttributeError):
+        return False
     return bool(
         b["status"] == "completed"
         and b["full_scope"] == 1
@@ -513,21 +544,47 @@ def item_is_new_for_cursors(item: Item, per_source_cursors: dict[int, int]) -> b
 
 
 def advance_cursors(catalog: Catalog, target_id: int, source_ids: list[int] | set[int],
-                    cutoff_seq: int, batch_id: str = "") -> None:
+                    cutoff_seq: int, batch_id: str = "", *, target=None, volume_fn=None) -> bool:
     ids = sorted(set(source_ids))
     if not ids or cutoff_seq < 0:
-        return
+        return False
     now = datetime.now().isoformat(" ", timespec="seconds")
     with catalog.db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        batch = db.execute("SELECT * FROM archive_batches WHERE batch_id=?", (batch_id,)).fetchone()
+        if not batch or batch["cutoff_seq"] != cutoff_seq or batch["target_id"] != target_id:
+            return False
+        if target is not None:
+            row = db.execute("SELECT * FROM archive_targets WHERE id=?", (target_id,)).fetchone()
+            if not row or row["uid"] != target["uid"] or not target_matches(dict(row), volume_fn):
+                return False
+        advancing = []
         for sid in ids:
+            prior = db.execute("SELECT * FROM archive_cursors WHERE target_id=? AND source_id=?",
+                               (target_id, sid)).fetchone()
+            if prior and prior["last_import_seq"] >= cutoff_seq and is_cursor_reliable(catalog, dict(prior)):
+                if prior["last_import_seq"] > cutoff_seq:
+                    return False
+                continue
+            advancing.append(sid)
+        if not advancing:
+            return False
+        if target is not None:
+            options = json.loads(batch["options_json"])
+            options["coverage_v2"] = {"target": target["uid"], "sources": ids}
+            db.execute("UPDATE archive_batches SET options_json=? WHERE batch_id=?",
+                       (json.dumps(options, ensure_ascii=False), batch_id))
+        for sid in advancing:
             db.execute(
                 "INSERT INTO archive_cursors(target_id, source_id, last_import_seq, batch_id, updated_at) "
                 "VALUES(?,?,?,?,?) "
                 "ON CONFLICT(target_id, source_id) DO UPDATE SET "
-                "last_import_seq=MAX(archive_cursors.last_import_seq, excluded.last_import_seq), "
+                "last_import_seq=excluded.last_import_seq, "
                 "batch_id=excluded.batch_id, updated_at=excluded.updated_at",
                 (target_id, sid, int(cutoff_seq), batch_id, now),
             )
+
+        return True
 
 
 def _counts_from_rows(rows: list[dict]) -> dict:
@@ -1154,6 +1211,14 @@ def verify_target(
     with catalog.db() as db:
         if not _verify_commit_valid(db, target_id, initial_uid, scope, my_seq, commit_guard):
             return _stale_result()
+        if not target_matches(target, vfn):
+            db.execute("UPDATE archive_targets SET confirmed=0,last_status='identity_changed' WHERE id=?", (target_id,))
+            mark_stale(db, target_id=target_id, reason="目标身份在核对中变化，请复查")
+            for row in rows:
+                row.update(status=STATUS_REVIEW, reason="目标身份在核对中变化，请复查")
+            return dict(target=target, online=os.path.isdir(target_root), confirmed=False,
+                        unsafe=False, interrupted=True, is_snapshot=True, checked_at=target["last_checked"],
+                        reason="目标身份变化", rows=rows, counts=_counts_from_rows(rows), orphans=[], scan_errors=[])
         db.execute(
             "UPDATE archive_targets SET last_checked=?, last_status=?, last_note=? WHERE id=?",
             (
@@ -1222,9 +1287,18 @@ def _snapshot_matches_item(
         return False, "快照缺少完整组件证据，请重新核对"
     if ev.get("item_kind") and ev["item_kind"] != item.kind:
         return False, "项目类型或配对已变化，请重新核对"
+    if len(item.parts) == 1 and not item.copies and not item.extras and len(ev_comps) == 1:
+        f, previous = item.main, ev_comps[0]
+        if (f.available and f.source in allowed_ids and f.kind == previous.get("role")
+                and f.id == previous.get("file_id") and f.size == previous.get("size")
+                and f.ident == previous.get("ident") and f.modified == previous.get("modified")
+                and (not f.sha or not previous.get("sha") or previous["sha"] == f.sha)):
+            return True, ""
     extras = _dedupe_extras(item, allowed_ids, target_root, target_prefix)
     ord_parts = [_ordinary_copy(p, item.files, allowed_ids, target_root, target_prefix) for p in item.parts]
     req_files = list(ord_parts) + extras
+    if any(not f.available or f.source not in allowed_ids for f in req_files):
+        return False, "来源不可用，请重新核对"
     if len(req_files) != len(ev_comps):
         return False, "项目组件已变化，请重新核对"
     ev_sig = sorted(
@@ -1362,10 +1436,17 @@ def load_snapshot(catalog: Catalog, target_path_or_id, *, source_id: int = 0,
                 evidence={},
             ))
     safety = check_target_safety(catalog, target["root"])
+    confirmed = bool(target["confirmed"])
+    if safety["online"] and safety["safe"]:
+        confirmed = target_matches(target)
+    if not safety["online"] or not confirmed or not safety["safe"]:
+        for row in rows:
+            row["previous_status"] = row["status"]
+            row.update(status=STATUS_REVIEW, reason="目标未连接或身份未确认，请重新核对")
     return dict(
         target=target,
         online=safety["online"],
-        confirmed=bool(target["confirmed"]),
+        confirmed=confirmed,
         unsafe=not safety["safe"],
         interrupted=(target["last_status"] == "interrupted"),
         is_snapshot=True,
@@ -1425,7 +1506,7 @@ def mark_stale(catalog_or_db, *, target_id: int | None = None, file_ids: list[in
         _apply(catalog_or_db)
 
 
-def latest_execution_map(catalog: Catalog, target_id: int) -> dict[str, dict]:
+def latest_execution_map(catalog: Catalog, target_id: int, source_id: int = 0) -> dict[str, dict]:
     """Return latest batch execution outcome per item_key for auxiliary filtering (non-additive)."""
     with catalog.db() as db:
         has_tbl = db.execute(
@@ -1434,7 +1515,7 @@ def latest_execution_map(catalog: Catalog, target_id: int) -> dict[str, dict]:
         if not has_tbl:
             return {}
         rows = db.execute(
-            """SELECT bi.item_key, bi.result, bi.reason, bi.batch_id, b.started_at
+            """SELECT bi.item_key, bi.result, bi.reason, bi.batch_id, b.started_at, b.source_scope, bi.components_snapshot_json
                FROM archive_batch_items bi
                JOIN archive_batches b ON b.batch_id = bi.batch_id
                WHERE b.target_id=? AND bi.result IN ('copied','existing','partial','pending','failed','unexecuted')
@@ -1443,6 +1524,15 @@ def latest_execution_map(catalog: Catalog, target_id: int) -> dict[str, dict]:
         ).fetchall()
     result = {}
     for r in rows:
+        if source_id:
+            if r["source_scope"] not in ("all", scope_key(source_id)):
+                continue
+            if r["source_scope"] == "all":
+                try:
+                    if not any(c.get("source_id") == source_id for c in json.loads(r["components_snapshot_json"])):
+                        continue
+                except (TypeError, ValueError, AttributeError):
+                    continue
         ik = r["item_key"]
         if ik and ik not in result:
             result[ik] = dict(
