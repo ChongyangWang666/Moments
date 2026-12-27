@@ -3,8 +3,8 @@
   <h1>我的图库 · Moments</h1>
   <p>在 Windows 上整理散落在手机、电脑和移动硬盘里的照片、实况与视频。</p>
   <p>
-    <a href="https://github.com/ChongyangWang666/Moments/releases/download/v0.4.4/Moments-0.4.4-win-x64.zip"><strong>下载 Windows x64 便携版</strong></a>
-    &nbsp; · &nbsp; <a href="https://github.com/ChongyangWang666/Moments/releases/tag/v0.4.4">v0.4.4 发布说明</a>
+    <a href="https://github.com/ChongyangWang666/Moments/releases/download/v0.4.5/Moments-0.4.5-win-x64.zip"><strong>下载 Windows x64 便携版 · 152.4 MiB</strong></a>
+    &nbsp; · &nbsp; <a href="https://github.com/ChongyangWang666/Moments/releases/tag/v0.4.5">v0.4.5 发布说明</a>
     &nbsp; · &nbsp; <a href="试用说明.txt">使用指南</a>
     &nbsp; · &nbsp; <a href="https://github.com/ChongyangWang666/Moments/issues">反馈问题</a>
   </p>
@@ -22,6 +22,7 @@
 | 常见痛点 | 我的图库怎么解决 |
 | --- | --- |
 | **导入电脑后时间线乱序** | 读取照片和视频内嵌拍摄时间（保留时区偏移）并按年、月、日排序；缺少拍摄信息的单独归入「日期待确认」，支持批量校时且不改原片。 |
+| **记得在哪儿拍的，忘了是哪一天** | 搜索“西湖区”或“浦东新区”，从带 GPS 的照片和视频中找回那次旅行。地点在本机离线解析，详情页保留原始坐标。 |
 | **多处备份产生大量重复** | 按完整内容（SHA-256）识别重复副本，图库折叠展示并保留每一份路径；同名但内容不同的文件会全部保留，不误判去重。 |
 | **iPhone 照片传到 Windows 麻烦** | 内置免管理员的局域网扫码上传（可对接 iPhone「快捷指令」）和临时 SMB 共享两种方式，传完自动清理并核对去重。 |
 | **Windows 版 iCloud 照片想先看清再分批下** | 只读占位属性盘点同步目录（或手动下载批次），不登录 Apple 账户、不偷偷拉取正文，可按月份和容量分批下载复查。 |
@@ -31,11 +32,15 @@
 
 > **当前暂不包含**：联网地图、人脸识别、画面/OCR 检索、相似照片清理和自动云同步。
 
+## 0.4.5 新增离线区县搜索
+
+便携包已内置 OpenStreetMap 区划数据，解压后即可使用，无需下载地图。打开有拍摄坐标的照片，在「详情 → 拍摄地点」可看到 **浙江省 · 杭州市 · 西湖区**。直辖市按实际层级显示，例如 **上海市 · 浦东新区**。
+
+公开版和本地版共用解析代码与地名数据，[5,948 组输入的结果逐项一致](docs/0.4.5/验收.md)。升级后可直接搜索原图库中已有坐标的项目，无需重新导入。
+
 ## 3 步上手
 
-下面的下载链接指向已发布的 **0.4.4**，使用离线城市匹配。仓库源码 **0.4.5** 加入了 OSM 省市区县解析，可按下方步骤自行构建。
-
-1. [下载便携包](https://github.com/ChongyangWang666/Moments/releases/download/v0.4.4/Moments-0.4.4-win-x64.zip)，完整解压到可写目录，双击 `Moments.exe`（无需安装 Python）。当前版本未做代码签名，文件校验值见[发布页](https://github.com/ChongyangWang666/Moments/releases/tag/v0.4.4)。
+1. [下载 Moments-0.4.5-win-x64.zip](https://github.com/ChongyangWang666/Moments/releases/download/v0.4.5/Moments-0.4.5-win-x64.zip)，完整解压到可写目录，双击 `Moments.exe`（无需安装 Python）。当前版本未做代码签名，SHA-256 校验值见[发布页](https://github.com/ChongyangWang666/Moments/releases/tag/v0.4.5)。
 2. 选择 **导入 → 本地照片与视频**，先选一个小文件夹试用；可直接搜索文件名、标签、日期或地点（如 `2024-10`、`杭州`）。
 3. 双击浏览照片与实况；需要备份到另一块硬盘时，进入 **归档中心** 选择目标目录，先看预览再确认复制。
 
@@ -77,7 +82,7 @@
 - **图库记录**：保存在程序旁的 `data/`（含路径、缩略图、设置和归档记录），请勿发给他人；备份 `data/` 不会备份原片。
 - **删除边界**：「删除来源」仅移除图库索引，保留磁盘原文件；「移入回收站」会操作磁盘文件，确认前请核对路径，外接盘离线时请先重新连接。
 - **离线运行**：无需登录 Apple 账户，默认不开启局域网接收或共享。iCloud 自动下载依赖已配置的 Windows 版 iCloud 客户端。
-- **地点匹配**：在本机离线完成。0.4.5 起两个构建共用 OSM 区划边界，按实际层级显示省、市、区县。未命中时用 GeoNames 查找附近地名，始终保留原始坐标。
+- **地点匹配**：坐标仅在本机处理。未命中区划时用 GeoNames 查找附近地名。边界重叠、区划调整或拍摄设备的定位误差都可能影响结果。
 
 ## 从源码运行
 
