@@ -1,10 +1,13 @@
-"""Offline reverse geocoding: GeoToolCN polygons for China + GeoNames R-Tree globally."""
+"""Offline reverse geocoding: OSM administrative polygons for China + GeoNames R-Tree globally."""
 from collections import OrderedDict
+import itertools
 import math
 from pathlib import Path
 import re
 import sqlite3
+import struct
 import threading
+import zlib
 
 _PAIR_RE = re.compile(r"^\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)\s*$")
 _ISO6709_RE = re.compile(r"^\s*([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)(?:[+-]\d+(?:\.\d+)?)?/?\s*$")
@@ -14,7 +17,8 @@ _WORLD_DB = Path(__file__).parent / "data" / "world_cities.sqlite3"
 _LOCK = threading.Lock()
 _CACHE: OrderedDict[tuple[float, float], str] = OrderedDict()
 _CACHE_LIMIT = 10_000
-_GEO = None
+_ADMIN_DB = _WORLD_DB.with_name("china_admin.db")
+_ADMIN_CONN = None
 _WORLD_CONN = None
 _WORLD_TRIED = False
 
@@ -97,21 +101,67 @@ def _haversine_km(lat1, lon1, lat2, lon2):
     return 2.0 * r * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
 
 
+def _inside_part(raw, x, y):
+    """Even/odd rule over the exterior and its holes. Edges are inclusive.
+
+    Ring vertices are delta-encoded signed E7 pairs; the final edge is implicit.
+    A point exactly on a shared edge uses the stable SQL priority below.
+    """
+    packed = memoryview(zlib.decompress(raw))
+    pos = 0
+    inside = False
+    while pos < len(packed):
+        size, = struct.unpack_from("<I", packed, pos)
+        pos += 4
+        end = pos + 8 * size
+        if size < 3 or end > len(packed):
+            raise ValueError("Invalid OSM polygon")
+        points = struct.iter_unpack("<ii", packed[pos:end])
+        first = next(points)
+        ax, ay = first
+        for delta in itertools.chain(points, (None,)):
+            if delta is None:
+                bx, by = first
+            else:
+                bx, by = ax + delta[0], ay + delta[1]
+            if (ay <= y <= by) or (by <= y <= ay):
+                cross = (bx - ax) * (y - ay) - (by - ay) * (x - ax)
+                if cross == 0 and min(ax, bx) <= x <= max(ax, bx):
+                    return True
+                if (ay > y) != (by > y) and (cross > 0) == (by > ay):
+                    inside = not inside
+            ax, ay = bx, by
+        pos = end
+    return inside
+
+
 def _cn_lookup(lat, lon):
-    global _GEO
-    if _GEO is None:
-        try:
-            import GeoToolCN
-            _GEO = GeoToolCN
-        except Exception:
-            _GEO = False
-    if _GEO is False:
-        return None
+    global _ADMIN_CONN
+    if not (3 <= lat <= 55 and 72 <= lon <= 136):
+        return ""
     try:
-        res = _GEO.reverse(lat, lon)
-    except Exception:
-        return None
-    return res if res and (res.province or res.city or res.district) else None
+        if _ADMIN_CONN is None:
+            db = sqlite3.connect(_ADMIN_DB.resolve().as_uri() + "?mode=ro&immutable=1",
+                                 uri=True, check_same_thread=False)
+            if db.execute("PRAGMA user_version").fetchone() != (1,):
+                db.close()
+                return ""
+            _ADMIN_CONN = db
+        # Fetch large compressed BLOBs only for candidates we actually inspect.
+        candidates = _ADMIN_CONN.execute("""
+            SELECT p.id, r.name
+              FROM bounds b JOIN parts p ON b.id=p.id JOIN regions r ON p.region=r.id
+             WHERE b.west<=? AND b.east>=? AND b.south<=? AND b.north>=?
+             ORDER BY r.priority DESC, p.area, r.id, p.id
+        """, (lon, lon, lat, lat))
+        for part_id, name in candidates:
+            raw, = _ADMIN_CONN.execute("SELECT rings FROM parts WHERE id=?", (part_id,)).fetchone()
+            if _inside_part(raw, lon * 10_000_000, lat * 10_000_000):
+                return name
+    except (sqlite3.Error, OSError, ValueError, struct.error, zlib.error):
+        # A missing or damaged data file must not break viewing/searching.
+        pass
+    return ""
 
 
 def _world_conn():
@@ -130,7 +180,7 @@ def _world_conn():
     return _WORLD_CONN
 
 
-def _world_lookup(lat, lon, only_cc=None):
+def _world_lookup(lat, lon):
     db = _world_conn()
     if db is None:
         return ""
@@ -152,8 +202,6 @@ def _world_lookup(lat, lon, only_cc=None):
             ).fetchall())
     except sqlite3.Error:
         return ""
-    if only_cc:
-        cands = [r for r in cands if r[2] == only_cc]
     if not cands:
         return ""
     ranked = [(_haversine_km(lat, lon, r[0], r[1]), r) for r in cands]
@@ -189,26 +237,13 @@ def lookup(raw):
     if coords is None:
         return ""
     lat, lon = coords
-    key = (round(lat, 4), round(lon, 4))
+    key = coords  # Never merge different sides of a district boundary.
     with _LOCK:
         cached = _CACHE.get(key)
         if cached is not None:
             _CACHE.move_to_end(key)
             return cached
-        result = ""
-        res = _cn_lookup(lat, lon)
-        if res is not None:
-            parts = []
-            for region in (res.province, res.city, res.district):
-                if region and region.name and region.name not in parts:
-                    parts.append(region.name)
-            if len(parts) == 1 and res.province and res.province.code == "710000":
-                tw = _world_lookup(lat, lon, only_cc="TW")
-                result = tw or parts[0]
-            else:
-                result = " · ".join(parts)
-        else:
-            result = _world_lookup(lat, lon)
+        result = _cn_lookup(lat, lon) or _world_lookup(lat, lon)
         _CACHE[key] = result
         if len(_CACHE) > _CACHE_LIMIT:
             _CACHE.popitem(last=False)

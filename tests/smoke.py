@@ -1,5 +1,4 @@
 from pathlib import Path
-from importlib.util import find_spec
 from contextlib import ExitStack
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -456,15 +455,14 @@ def run(app):
             wait(lambda:bool(viewer.picture.scene().items()))
             shot(viewer,"viewer-gps")
             texts=[w.text() for w in viewer.info.widget().findChildren(type(viewer.title))]
-            # The public ZIP uses only the bundled GeoNames city index.
-            district_data = find_spec("GeoToolCN") is not None
-            expected = "浙江省 · 杭州市 · 西湖区" if district_data else "中国 · 杭州市"
-            assert expected in texts,texts
+            assert "浙江省 · 杭州市 · 西湖区" in texts,texts
+            assert "30.24305, 120.14893" in texts,texts
             viewer.reject()
-            win.search.setText("西湖" if district_data else "杭州")
+            win.search.setText("西湖")
             win.filter()
             wait(lambda:not win.geocoding)
             assert [it.id for it in win.grid.data]==[gps_item.id]
+            assert gps_item.main.gps=="30.24305, 120.14893"
             win.search.clear()
             win.filter()
             gps_item.main.gps=""

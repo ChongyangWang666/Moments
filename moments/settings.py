@@ -567,6 +567,13 @@ class SettingsDialog(QDialog):
         box.addLayout(sgrid)
         col.addWidget(card)
 
+        credits = layout(space=8)
+        credits.addWidget(label("离线地名  ·  © OpenStreetMap contributors（ODbL 1.0）"
+                                "  ·  GeoNames（CC BY 4.0）", "tiny", True), 1)
+        notice = Path(__file__).parent / "data" / "OSM_NOTICE.txt"
+        credits.addWidget(button("数据说明", lambda: QDesktopServices.openUrl(
+            QUrl.fromLocalFile(str(notice))), role="link"))
+        col.addLayout(credits)
         col.addWidget(label(f"我的图库  ·  本地便携版  {VERSION}", "tiny"))
         col.addStretch()
         return page

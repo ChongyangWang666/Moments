@@ -1,0 +1,31 @@
+我的图库 0.4.5 · 离线地点数据
+
+中国行政区划边界
+© OpenStreetMap contributors
+https://www.openstreetmap.org/copyright
+Open Database License (ODbL) 1.0
+https://opendatacommons.org/licenses/odbl/1-0/
+
+与本说明同目录的 china_admin.db 是完整、可机读的衍生数据库，以 ODbL 1.0 提供。
+允许按许可使用、复制、修改和再分发。公开使用时请保留署名和许可信息，公开提供
+衍生数据库时遵守相同方式共享等条款。许可范围为区划数据库，个人图库不包含在内。
+
+原始数据经 https://overpass-api.de/ 提取。主快照为 2026-12-26 00:00 UTC。
+西藏自治区的 4 个关系在该快照中未闭合，统一使用该地区 2026-11-01 00:00 UTC
+的闭合几何，层级名称按主快照整理。数据仅用于照片地点检索，可能因边界重叠、
+数据缺失、坐标偏差和区划调整而出现差异。不会上传或改写照片坐标。
+
+处理方法见源码 packaging/build_admin.py。使用 OSM 行政关系及子区划，补齐部分
+缺失的父子关联，用 OpenCC 统一简体名称，拼合边界、内洞和分散地块。SQLite 库
+中 regions.id 对应 OSM 关系编号，parts.region 关联该编号，bounds 为 R-Tree。
+parts.rings 经 zlib 解压后依次为外环与内环。每环以小端 uint32 点数开头，其后为
+小端 int32 经纬度对，单位 0.0000001 度。首点绝对坐标，其余为增量，闭环点省略。
+查询优先取更细层级，同级重叠按面积、关系编号稳定选择。
+
+china_admin.db SHA-256
+bb0e59508eb955396810fe6c7dba7401d66646e264a962db97c73c8b8f8e7a80
+
+全球近邻地名
+© GeoNames · https://www.geonames.org/
+https://creativecommons.org/licenses/by/4.0/
+该独立数据集采用 CC BY 4.0，来源及处理见 GEONAMES_NOTICE.txt。

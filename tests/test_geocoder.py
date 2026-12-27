@@ -21,7 +21,7 @@ class TestGeocoder(unittest.TestCase):
         self.assertEqual(geocoder.lookup("24.77857, 110.49660"), "广西壮族自治区 · 桂林市 · 阳朔县")
         self.assertEqual(geocoder.lookup("22.29881, 114.17215"), "香港特别行政区 · 油尖旺区")
         self.assertEqual(geocoder.lookup("22.19736, 113.54090"), "澳门特别行政区 · 花王堂区")
-        self.assertEqual(geocoder.lookup("25.03397, 121.56447"), "台湾省 · 台北")
+        self.assertEqual(geocoder.lookup("25.03397, 121.56447"), "台湾省 · 台北市 · 信义区")
 
     def test_global_fallback_and_ocean(self):
         self.assertEqual(geocoder.lookup("35.68950, 139.69170"), "日本 · 东京")

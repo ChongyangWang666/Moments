@@ -3,7 +3,7 @@ Source: https://download.geonames.org/export/dump/cities15000.zip
 License: Creative Commons Attribution 4.0 International (CC-BY 4.0)
 Credit: GeoNames (https://www.geonames.org/)
 
-Derived strictly for offline reverse-geocoding fallback outside GeoToolCN
-coverage (Taiwan city-level names and international locations). Contains
+Derived strictly for offline reverse-geocoding fallback outside the
+OpenStreetMap boundary index, including international locations. Contains
 coordinates, ISO 3166-1 alpha-2 country codes, population, and simplified
 Chinese or original place names.

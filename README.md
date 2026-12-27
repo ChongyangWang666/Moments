@@ -33,6 +33,8 @@
 
 ## 3 步上手
 
+下面的下载链接指向已发布的 **0.4.4**，使用离线城市匹配。仓库源码 **0.4.5** 加入了 OSM 省市区县解析，可按下方步骤自行构建。
+
 1. [下载便携包](https://github.com/ChongyangWang666/Moments/releases/download/v0.4.4/Moments-0.4.4-win-x64.zip)，完整解压到可写目录，双击 `Moments.exe`（无需安装 Python）。当前版本未做代码签名，文件校验值见[发布页](https://github.com/ChongyangWang666/Moments/releases/tag/v0.4.4)。
 2. 选择 **导入 → 本地照片与视频**，先选一个小文件夹试用；可直接搜索文件名、标签、日期或地点（如 `2024-10`、`杭州`）。
 3. 双击浏览照片与实况；需要备份到另一块硬盘时，进入 **归档中心** 选择目标目录，先看预览再确认复制。
@@ -75,7 +77,7 @@
 - **图库记录**：保存在程序旁的 `data/`（含路径、缩略图、设置和归档记录），请勿发给他人；备份 `data/` 不会备份原片。
 - **删除边界**：「删除来源」仅移除图库索引，保留磁盘原文件；「移入回收站」会操作磁盘文件，确认前请核对路径，外接盘离线时请先重新连接。
 - **离线运行**：无需登录 Apple 账户，默认不开启局域网接收或共享。iCloud 自动下载依赖已配置的 Windows 版 iCloud 客户端。
-- **地点匹配**：在本机离线完成。公开 ZIP 使用 GeoNames 近邻地名，可能只显示附近城市，原始坐标始终保留；含 GeoToolCN 的本地构建还可识别部分区县。
+- **地点匹配**：在本机离线完成。0.4.5 起两个构建共用 OSM 区划边界，按实际层级显示省、市、区县。未命中时用 GeoNames 查找附近地名，始终保留原始坐标。
 
 ## 从源码运行
 
@@ -98,9 +100,19 @@ uv pip install --python .win\Scripts\python.exe -r requirements.txt
 .\build.ps1 -PublicRelease
 ~~~
 
-- 公开构建在 `build/public/` 下生成独立程序目录和 ZIP，排除个人图库、依赖安装来源记录及 GeoToolCN 区划数据。
-- 本地使用 `.\build.ps1`。先退出旧程序，构建会原地更新 `release/Moments/` 并保留 `data/`。本地包与公开包有区别。
+- 公开构建在 `build/public/` 下生成独立程序目录和 ZIP，排除个人图库及依赖安装来源记录。
+- 本地使用 `.\build.ps1`。先退出旧程序，构建会原地更新 `release/Moments/` 并保留 `data/`。两种构建都使用仓库中同一份只读区划库，无需联网下载数据。
 - 需要 CPython 的 `pythonw.exe`、`DLLs`、`Lib` 以及系统 .NET Framework 的 `csc.exe`。源码运行使用项目根目录的 `data/`，测试使用临时图库。
+
+**仅供区划数据维护者**　普通构建直接使用随附的只读库。需要重新生成时，在独立环境中安装 [构建工具](packaging/requirements-admin.txt)，使用空目录缓存指定日期的 OSM 快照。以下操作需要联网和 curl，输出到临时目录，不覆盖发行库。
+
+~~~powershell
+uv venv --python 3.12 .trial/admin-env
+uv pip install --python .trial/admin-env/Scripts/python.exe -r packaging/requirements-admin.txt
+.trial/admin-env/Scripts/python.exe packaging/build_admin.py .trial/osm-045 --download --output .trial/osm-045/rebuilt.db
+~~~
+
+复用完整缓存时省略 `--download`。替换区划库前须检查边界闭合、层级与代表点，核对快照例外并同步更新 `OSM_NOTICE.txt` 中的摘要。
 
 </details>
 
@@ -112,4 +124,6 @@ uv pip install --python .win\Scripts\python.exe -r requirements.txt
 
 界面使用 PySide6，图像与视频处理使用 Pillow、pillow-heif 和 PyAV，二维码由 Segno 生成。详见[依赖清单](requirements.txt)。
 
-离线城市数据来自 [GeoNames](https://www.geonames.org/) 的 cities15000 子集，采用 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)，详见[数据说明](moments/data/GEONAMES_NOTICE.txt)。本地构建使用的 GeoToolCN 代码采用 MIT 许可，所附区划数据另有使用条件，公开包不包含该组件。
+离线城市数据来自 [GeoNames](https://www.geonames.org/) 的 cities15000 子集，采用 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)，详见[数据说明](moments/data/GEONAMES_NOTICE.txt)。
+
+区划数据 © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)，衍生数据库按 [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/) 提供。[下载可机读的区划库](moments/data/china_admin.db) · [来源和处理说明](moments/data/OSM_NOTICE.txt)。区划数据仅用于照片地点整理。

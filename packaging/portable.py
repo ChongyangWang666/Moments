@@ -1,5 +1,7 @@
 """Build a folder with an isolated CPython runtime and a small Windows launcher."""
 import os
+import hashlib
+import sqlite3
 import shutil
 import subprocess
 import sys
@@ -13,6 +15,16 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from moments import VERSION
+
+admin_db = ROOT / "moments/data/china_admin.db"
+with sqlite3.connect(admin_db.as_uri() + "?mode=ro", uri=True) as conn:
+    if (conn.execute("PRAGMA integrity_check").fetchone() != ("ok",)
+            or conn.execute("SELECT COUNT(*) FROM regions").fetchone()[0] < 3600):
+        raise SystemExit("区划数据库损坏或覆盖不完整")
+conn.close()
+notice = admin_db.with_name("OSM_NOTICE.txt")
+if hashlib.sha256(admin_db.read_bytes()).hexdigest() not in notice.read_text("utf-8"):
+    raise SystemExit("区划数据库摘要与随包说明不一致")
 
 public="--public" in sys.argv[1:]
 release=(ROOT/("build/public" if public else "release"))/"Moments"
@@ -66,17 +78,13 @@ with zipfile.ZipFile(zip_path,"w",compression=zipfile.ZIP_DEFLATED) as z:
 pth=out/"python312._pth"
 track(pth)
 pth.write_text("python312.zip\n.\n",encoding="ascii")
-for pkg in ["av","av.libs","pillow_heif","PIL","shiboken6","GeoToolCN","segno"]:
-    if public and pkg == "GeoToolCN":
-        continue  # The bundled boundary data has separate distribution terms.
+for pkg in ["av","av.libs","pillow_heif","PIL","shiboken6","segno"]:
     tree(site/pkg,out/pkg)
 for s in ("*.dll","_pillow_heif*.pyd"):
     for f in site.glob(s):
         copy(f,out/f.name)
 for p in site.glob("*.dist-info"):
-    if public and p.name.lower().startswith("geotool"):
-        continue
-    if p.name.lower().startswith(("pillow","av-","pyside","shiboken","geotool","segno")):
+    if p.name.lower().startswith(("pillow","av-","pyside","shiboken","segno")):
         tree(p,out/p.name)
 for f in qt.glob("*.py"):
     copy(f,out/"PySide6"/f.name)
@@ -104,6 +112,10 @@ for f in (qt/"translations").glob("qt*_zh_CN.qm"):
 for f in ("main.py","tests/smoke.py","tests/sample.py","tests/__init__.py"):
     copy(ROOT/f,out/f)
 tree(ROOT/"moments",out/"moments")
+for asset in (admin_db, notice, admin_db.with_name("world_cities.sqlite3"),
+              admin_db.with_name("GEONAMES_NOTICE.txt")):
+    if asset.read_bytes() != (out / "moments/data" / asset.name).read_bytes():
+        raise SystemExit(f"离线地名文件校验失败: {asset.name}")
 # Prune stale program files inside _internal only; release/Moments/data is never touched.
 for f in list(out.rglob("*")):
     if f.is_file() and f.resolve() not in written:
