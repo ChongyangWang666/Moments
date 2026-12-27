@@ -2,7 +2,7 @@
 
 ## 开发
 
-- **先更新文档，再写代码**，只改相关段落：行为与验收见 [PRD](PRD.md)，操作见 [试用说明](试用说明.txt)，构建见 [README](README.md)。
+- **先更新文档，再写代码**，只改相关段落：行为与验收见 [PRD](docs/PRD.md)，操作见 [试用说明](试用说明.txt)，构建见 [README](README.md)。
 - 主题与字体统一走 `moments/style.py`，动态读取 `style.palette()` / `style.ACCENT` / `style.CANVAS`，勿静态导入颜色常量。
 - 扫描、校验和解码放后台；快速翻页时，迟到结果不能覆盖当前照片。
 - 播放先保静图或首帧，收到有效帧再切 `QVideoWidget`；切换、删除和关闭时释放播放器文件句柄。
@@ -14,7 +14,7 @@
 - 删除前核对路径，只移入系统回收站，失败即停止；硬盘离线不判为缺失。查看器 `Delete` 弹窗为 `Enter` 确认、`Esc` 取消。
 - 构建原地更新 `release/Moments/` 并保留 `data/`（运行中需先退出 `Moments.exe`）。
 - 个人 `data/`（含 `settings.json`）、缩略图和归档记录不得提交或打包；`.gitignore` 仅放行静态文件 `moments/data/world_cities.sqlite3`。
-- 新增依赖或静态数据时，同步更新 `requirements.txt` 与 `portable.py`（含许可/鸣谢文件）。
+- 新增依赖或静态数据时，同步更新 `requirements.txt` 与 `packaging/portable.py`（含许可/鸣谢文件）。
 
 ## 验证
 

@@ -7,10 +7,15 @@ import zipfile
 from pathlib import Path
 
 import pefile
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
 from moments import VERSION
 
 public="--public" in sys.argv[1:]
-release=(Path("build/public") if public else Path("release"))/"Moments"
+release=(ROOT/("build/public" if public else "release"))/"Moments"
 out=release/"_internal"
 out.mkdir(parents=True,exist_ok=True)
 base=Path(sys.base_prefix)
@@ -97,8 +102,8 @@ while needed:
 for f in (qt/"translations").glob("qt*_zh_CN.qm"):
     copy(f,out/"PySide6"/"translations"/f.name)
 for f in ("main.py","tests/smoke.py","tests/sample.py","tests/__init__.py"):
-    copy(f,out/f)
-tree(Path("moments"),out/"moments")
+    copy(ROOT/f,out/f)
+tree(ROOT/"moments",out/"moments")
 # Prune stale program files inside _internal only; release/Moments/data is never touched.
 for f in list(out.rglob("*")):
     if f.is_file() and f.resolve() not in written:
@@ -106,10 +111,10 @@ for f in list(out.rglob("*")):
 for d in sorted((p for p in out.rglob("*") if p.is_dir()),reverse=True):
     if not any(d.iterdir()):
         d.rmdir()
-copy("试用说明.txt",release/"试用说明.txt")
+copy(ROOT/"试用说明.txt",release/"试用说明.txt")
 compiler=Path(os.environ["WINDIR"])/"Microsoft.NET/Framework64/v4.0.30319/csc.exe"
 subprocess.run([str(compiler),"/nologo","/target:winexe","/platform:x64","/codepage:65001",
-                "/win32icon:build/app.ico","/out:"+str(release/"Moments.exe"),"launcher.cs"],check=True)
+                "/win32icon:"+str(ROOT/"build/app.ico"),"/out:"+str(release/"Moments.exe"),str(ROOT/"packaging/launcher.cs")],check=True)
 # Only publish program files. A local build can already have a personal data/ folder.
 package=release.with_name(f"Moments-{VERSION}-win-x64.zip")
 prefix=Path(f"Moments-{VERSION}")

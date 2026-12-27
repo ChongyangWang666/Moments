@@ -87,7 +87,7 @@ uv pip install --python .win\Scripts\python.exe -r requirements.txt
 
 </details>
 
-[版本记录](CHANGELOG.md) · [性能与实现说明](docs/development.md) · [产品需求](PRD.md) · [开发约定](AGENTS.md)
+[版本记录](CHANGELOG.md) · [性能与实现说明](docs/development.md) · [产品需求](docs/PRD.md) · [开发约定](AGENTS.md)
 
 ## 反馈与致谢
 
