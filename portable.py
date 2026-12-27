@@ -9,7 +9,8 @@ from pathlib import Path
 import pefile
 from moments import VERSION
 
-release=Path("release")/"Moments"
+public="--public" in sys.argv[1:]
+release=(Path("build/public") if public else Path("release"))/"Moments"
 out=release/"_internal"
 out.mkdir(parents=True,exist_ok=True)
 base=Path(sys.base_prefix)
@@ -31,6 +32,8 @@ def copy(src,dest):
 
 def tree(src,dest):
     for f in src.rglob("*"):
+        if f.name == "direct_url.json" and src.name.endswith(".dist-info"):
+            continue  # May contain the absolute path to a locally installed wheel.
         if f.is_file() and "__pycache__" not in f.parts and f.suffix not in [".pyi",".pyc",".h",".pxd",".lib"]:
             copy(f,dest/f.relative_to(src))
 
@@ -59,11 +62,15 @@ pth=out/"python312._pth"
 track(pth)
 pth.write_text("python312.zip\n.\n",encoding="ascii")
 for pkg in ["av","av.libs","pillow_heif","PIL","shiboken6","GeoToolCN","segno"]:
+    if public and pkg == "GeoToolCN":
+        continue  # The bundled boundary data has separate distribution terms.
     tree(site/pkg,out/pkg)
 for s in ("*.dll","_pillow_heif*.pyd"):
     for f in site.glob(s):
         copy(f,out/f.name)
 for p in site.glob("*.dist-info"):
+    if public and p.name.lower().startswith("geotool"):
+        continue
     if p.name.lower().startswith(("pillow","av-","pyside","shiboken","geotool","segno")):
         tree(p,out/p.name)
 for f in qt.glob("*.py"):
@@ -107,7 +114,7 @@ subprocess.run([str(compiler),"/nologo","/target:winexe","/platform:x64","/codep
 package=release.with_name(f"Moments-{VERSION}-win-x64.zip")
 prefix=Path(f"Moments-{VERSION}")
 with zipfile.ZipFile(package,"w",zipfile.ZIP_DEFLATED,compresslevel=1) as z:
-    for f in [release/"Moments.exe",release/"试用说明.txt",*out.rglob("*")]:
+    for f in [release/"Moments.exe",release/"试用说明.txt",*sorted(out.rglob("*"))]:
         if f.is_file() and "__pycache__" not in f.parts and f.suffix!=".pyc":
             z.write(f,prefix/f.relative_to(release))
 print("Ready:",release)
