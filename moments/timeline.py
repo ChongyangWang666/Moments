@@ -64,8 +64,8 @@ class Timeline(QAbstractScrollArea):
         self.groups=[]
         self.date_mode=10
         self.by_import=False
-        self.thumb=174
-        self.gap=6
+        self.thumb=210
+        self.gap=7
         self.hover=-1
         self.cache=OrderedDict()
         self.jobs={}
@@ -116,9 +116,10 @@ class Timeline(QAbstractScrollArea):
         if not hasattr(self,"groups"):
             return
         width=max(1,self.viewport().width()-8)
-        self.cols=max(1,(width+self.gap)//(self.thumb+self.gap))
+        target=self.thumb*min(1.15,max(.82,width/880))
+        self.cols=max(1,round((width+self.gap)/(target+self.gap)))
         self.w=(width-(self.cols-1)*self.gap)//self.cols
-        self.h=max(68,round(self.w*.72))
+        self.h=max(68,round(self.w*(.63 if width>=850 else .55)))
         self.rows=[]
         self.offsets=[]
         self.start_y={}

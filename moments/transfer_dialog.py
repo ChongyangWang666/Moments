@@ -30,28 +30,30 @@ class _ChoiceCard(QFrame):
         self.glyph = glyph
 
         col = layout(self, True, 8, (18, 16, 18, 16))
-        top = layout(space=9)
-        self.icon_lbl = QLabel()
-        self.icon_lbl.setFixedSize(26, 26)
-        top.addWidget(self.icon_lbl)
-        top.addWidget(label(title, "heading"), 1)
-        col.addLayout(top)
-        tags_lbl = label(tags, "accent", False)
-        col.addWidget(tags_lbl)
+        self.icon_lbl = style.glyph_tile(glyph, 44)
+        col.addWidget(self.icon_lbl)
+        col.addSpacing(6)
+        col.addWidget(label(title, "heading"))
         desc_lbl = label(desc, "muted", True)
         desc_lbl.setAlignment(Qt.AlignLeft | Qt.AlignTop)
         desc_lbl.setMinimumHeight(68)
         col.addWidget(desc_lbl, 1)
+        action = button("开始扫码   ›" if key == "lan" else "设置共享   ›",
+                        lambda: self.clicked.emit(key), role="flat", tip=tags)
+        col.addWidget(action, 0, Qt.AlignLeft)
         self.refresh_theme()
 
     def refresh_theme(self):
         t = style.palette()
-        border = t["accent"] if self.hovered else t["border"]
-        bg = t["hover"] if self.hovered else t["side"]
+        border = t["accent"] if self.hovered or self.key == "lan" else t["border"]
+        bg = t["hover"] if self.hovered else t["surface"]
         self.setStyleSheet(
             f"_ChoiceCard {{background:{bg}; border:{'1.5' if self.hovered else '1'}px solid {border}; border-radius:12px}}"
         )
-        self.icon_lbl.setPixmap(icon(self.glyph, t["accent_text"]).pixmap(24, 24))
+        bg = t["accent" if self.key == "lan" else "hover"]
+        self.icon_lbl.setStyleSheet(f"background:{bg};border-radius:10px")
+        fg = "#ffffff" if self.key == "lan" else t["accent_text"]
+        self.icon_lbl.setPixmap(icon(self.glyph, fg).pixmap(24, 24))
 
     def enterEvent(self, event):
         self.hovered = True
@@ -76,12 +78,12 @@ class TransferChoiceDialog(QDialog):
         self.choice = ""
         leftover = smb.load_session(catalog.folder)
         self.setWindowTitle("选择手机传图方式")
-        self.resize(680, 405 if leftover is not None else 335)
+        self.resize(800, 524 if leftover is not None else 460)
         self.setMinimumSize(640, 390 if leftover is not None else 320)
 
         col = layout(self, True, 13, (22, 20, 22, 18))
         col.addWidget(label("选择手机传图方式", "title"))
-        col.addWidget(label("两种方式均支持将收到的照片与视频一键导入图库或按年月归档。", "muted", True))
+        col.addWidget(label("手机和电脑需连接同一可信局域网。", "muted", True))
 
         if leftover is not None:
             bar, brow = panel("", False, 8)
@@ -91,12 +93,12 @@ class TransferChoiceDialog(QDialog):
 
         row = layout(space=14)
         self.lan_card = _ChoiceCard(
-            "lan", "phone", "局域网扫码传图",
+            "lan", "qr", "扫码传图",
             "免管理员 · 关窗即停 · 免装 App",
             "手机相机扫码打开上传页，或搭配「快捷指令」直传。普通照片/视频最快；关窗或闲置 15 分钟自动断开。",
         )
         self.smb_card = _ChoiceCard(
-            "smb", "source", "SMB 共享传图",
+            "smb", "folder", "SMB 共享传图",
             "需 UAC · 一步导原片 · 结束清理",
             "临时共享接收目录，iPhone「文件 → 连接服务器」一步导出未修改的原片（完整实况 .HEIC + .MOV），结束时一键撤销。",
         )
@@ -104,6 +106,8 @@ class TransferChoiceDialog(QDialog):
             card.clicked.connect(self._pick)
             row.addWidget(card)
         col.addLayout(row, 1)
+        col.addWidget(label("接收完成后可将文件加入图库，或继续按年月归档。", "hint", True))
+        col.addWidget(style.line())
 
         foot = layout()
         foot.addStretch()
@@ -202,7 +206,7 @@ class TransferDialog(QDialog):
         self._last_receive_dir = last_dir
 
         self.setWindowTitle("手机传图（局域网无线导入）")
-        self.resize(940, 620)
+        self.resize(940, 672)
         self.setMinimumSize(780, 520)
 
         self._refreshSignal.connect(self._update_stats)
@@ -214,10 +218,12 @@ class TransferDialog(QDialog):
         head = layout()
         head.addWidget(label("手机传图", "title"))
         self.state_lbl = label("未启动 · 关闭窗口即停止", "muted")
-        head.addWidget(self.state_lbl, 1)
+        head.addStretch()
+        head.addWidget(self.state_lbl)
+        self.next_mode = None
         self.toggle_btn = button("开始接收", self.toggle_session, "phone", "primary")
-        head.addWidget(self.toggle_btn)
         root.addLayout(head)
+        root.addLayout(style.transfer_tabs(self, "lan"))
 
         # Folder card
         fcard, fbox = panel("settingsCard", True, 6, (14, 10, 14, 10))
@@ -237,7 +243,7 @@ class TransferDialog(QDialog):
             "无需开启 Windows 共享或输入电脑密码。首次启动若防火墙弹窗，请仅勾选“专用网络”。关窗、点击结束或闲置 15 分钟后自动关闭服务并作废链接。",
             "tiny", True,
         ))
-        root.addWidget(fcard)
+
 
         # Body split
         body = layout(space=14)
@@ -251,6 +257,7 @@ class TransferDialog(QDialog):
         self.qr_label.setObjectName("muted")
         self._style_qr_frame()
         qbox.addWidget(self.qr_label, 0, Qt.AlignCenter)
+        qbox.addWidget(label("用手机相机扫码", "heading"), 0, Qt.AlignCenter)
         qbox.addSpacing(8)
 
         ip_row = layout(space=6)
@@ -289,6 +296,8 @@ class TransferDialog(QDialog):
 
         # Right live records panel
         right = layout(vertical=True, space=9)
+        right.addWidget(fcard)
+        right.addWidget(label("最近接收", "heading"))
         scard, srow = panel("toolbar", False, 14, (14, 9, 14, 9))
         self.stat_recv = label("已接收 0", "accent")
         self.stat_dup = label("跳过重复 0", "muted")
@@ -312,22 +321,25 @@ class TransferDialog(QDialog):
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setTextElideMode(Qt.ElideMiddle)
+        style.table_style(self.table, 44)
         self.table.doubleClicked.connect(self._reveal_row)
         hdr = self.table.horizontalHeader()
         hdr.setSectionResizeMode(0, QHeaderView.Stretch)
         hdr.setSectionResizeMode(3, QHeaderView.Stretch)
         self.table.setColumnWidth(1, 86)
-        self.table.setColumnWidth(2, 74)
+        self.table.setColumnWidth(2, 90)
+        self.table.setItemDelegateForColumn(2, style.StatusBadge(self.table, {
+            "已接收": "ok", "已跳过": "warn", "失败": "danger"
+        }))
         right.addWidget(self.table, 1)
 
         right.addWidget(label(
-            "提示：手机浏览器直接从「照片图库」选择时，iOS 默认会丢弃实况照片的 .MOV 短片。"
-            "若需完整实况原片，请先在「照片」中「导出未修改的原片」到「文件」，再点网页第二个按钮上传；"
-            "也可尝试用快捷指令直传（实况保留因 iOS 版本而异，建议先用少量样本实测）。",
+            "保留完整实况请先在 iPhone「照片」中导出未修改的原片到「文件」，再从网页选择文件上传。直接从照片图库上传可能丢失短片。",
             "tiny", True,
         ))
         body.addLayout(right, 1)
         root.addLayout(body, 1)
+        root.addWidget(label("手机和电脑需连接同一可信局域网。完成传图后，请停止接收。", "hint", True))
 
         self.progress = QProgressBar()
         self.progress.setTextVisible(False)
@@ -339,14 +351,15 @@ class TransferDialog(QDialog):
         self.status_lbl = label("等待启动接收服务", "tiny")
         self.status_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.status_lbl.setWordWrap(True)
+        foot.addWidget(button("返回", lambda: self.switch_mode("choose"), "back", "flat"))
         foot.addWidget(self.status_lbl, 1)
-        self.import_btn = button("导入并刷新图库", self.import_received, "refresh")
-        self.archive_btn = button("按年月归档本次接收", self.archive_received, "archive")
+        self.import_btn = button("加入图库", self.import_received, "plus", "primary")
+        self.archive_btn = button("按年月归档", self.archive_received, "archive")
         self.import_btn.setEnabled(False)
         self.archive_btn.setEnabled(False)
-        foot.addWidget(self.import_btn)
+        foot.addWidget(self.toggle_btn)
         foot.addWidget(self.archive_btn)
-        foot.addWidget(button("关闭", self.reject))
+        foot.addWidget(self.import_btn)
         root.addLayout(foot)
 
         if auto_start and self.receive_dir:
@@ -433,7 +446,9 @@ class TransferDialog(QDialog):
         self._last_received_paths = []
         self._last_receive_dir = str(sess.receive_dir)
         self.model.set_rows([])
-        self.state_lbl.setText("接收中 · 仅本次有效")
+        self.state_lbl.setText("●  正在接收")
+        self.state_lbl.setObjectName("success")
+        self.state_lbl.style().polish(self.state_lbl)
         self.toggle_btn.setText("结束接收")
         self.toggle_btn.setProperty("role", "")
         self.toggle_btn.setObjectName("")
@@ -462,6 +477,8 @@ class TransferDialog(QDialog):
             self._last_received_paths = sess.received_paths
             sess.stop()
         self.state_lbl.setText("已停止 · 无后台监听")
+        self.state_lbl.setObjectName("muted")
+        self.state_lbl.style().polish(self.state_lbl)
         self.toggle_btn.setText("开始接收")
         self.toggle_btn.setProperty("role", "primary")
         self.toggle_btn.setObjectName("primary")
@@ -582,6 +599,14 @@ class TransferDialog(QDialog):
                 return False
         self.stop_session()
         return True
+
+    def switch_mode(self, mode):
+        if self.job:
+            self.status_lbl.setText("请等待当前操作完成后再切换。")
+            return
+        if self._confirm_close():
+            self.next_mode = mode
+            super().reject()
 
     def reject(self):
         if self._confirm_close():

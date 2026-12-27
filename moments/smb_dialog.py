@@ -8,7 +8,7 @@ from PySide6.QtCore import Qt, QAbstractTableModel, QModelIndex, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QFileDialog, QHeaderView,
-    QLineEdit, QMessageBox, QProgressBar, QRadioButton, QSizePolicy, QTableView,
+    QWidget, QLineEdit, QMessageBox, QProgressBar, QRadioButton, QSizePolicy, QTableView,
 )
 
 from . import archive, media, smb, style, transfer
@@ -95,12 +95,14 @@ class SmbTransferDialog(QDialog):
 
         # Header
         head = layout()
-        head.addWidget(label("SMB 共享传图", "title"))
+        head.addWidget(label("手机传图", "title"))
         self.state_lbl = label("", "muted")
-        head.addWidget(self.state_lbl, 1)
+        head.addStretch()
+        head.addWidget(self.state_lbl)
+        self.next_mode = None
         self.toggle_btn = button("开启临时共享", self.toggle_share, "source", "primary")
-        head.addWidget(self.toggle_btn)
         root.addLayout(head)
+        root.addLayout(style.transfer_tabs(self, "smb"))
 
         # Leftover warning bar
         self.leftover_bar, lrow = panel("", False, 8)
@@ -114,7 +116,9 @@ class SmbTransferDialog(QDialog):
         # Folder & network card
         fcard, fbox = panel("settingsCard", True, 7, (14, 10, 14, 10))
         frow = layout(space=8)
-        frow.addWidget(label("接收目录：", "muted"))
+        fbox.addWidget(label("共享设置", "heading"))
+        fbox.addSpacing(10)
+        fbox.addWidget(label("共享文件夹", "muted"))
         self.dir_edit = QLineEdit(self.receive_dir)
         self.dir_edit.setReadOnly(True)
         self.dir_edit.setPlaceholderText("请选择用于接收 iPhone 原片的独立本地文件夹")
@@ -135,13 +139,19 @@ class SmbTransferDialog(QDialog):
         self.temp_user_radio = QRadioButton("创建本次临时账号（推荐）")
         self.cur_user_radio = QRadioButton("使用当前 Windows 账号")
         self.temp_user_radio.setChecked(True)
-        erow.addWidget(self.temp_user_radio)
-        erow.addWidget(self.cur_user_radio)
+        fbox.addSpacing(14)
+        fbox.addWidget(label("连接身份", "heading"))
+        fbox.addWidget(self.temp_user_radio)
+        fbox.addWidget(self.cur_user_radio)
+        fbox.addSpacing(14)
+        fbox.addWidget(style.line())
         fbox.addLayout(erow)
-        root.addWidget(fcard)
-
-        # Body split
+        fbox.addWidget(label("仅用于本次传输", "heading"))
+        fbox.addWidget(label("开始共享会请求 Windows 管理员权限。传输结束后，请关闭共享并清理临时账号。", "muted", True))
+        fbox.addStretch()
         body = layout(space=14)
+        self.config = fcard
+        body.addWidget(fcard, 1)
 
         # Left guide card
         guide_card, gbox = panel("settingsCard", True, 5, (15, 10, 15, 10))
@@ -194,7 +204,26 @@ class SmbTransferDialog(QDialog):
         gbox.addSpacing(2)
         gbox.addWidget(steps)
         gbox.addStretch()
+        self.connection = guide_card
         body.addWidget(guide_card)
+        self.instructions, guide = panel("card", True, 14, (20, 18, 20, 18))
+        guide.addWidget(label("如何传图", "heading"))
+        for number, (title, text) in enumerate((
+            ("开始临时共享", "检查接收文件夹和账号，确认后允许系统授权。"),
+            ("在 iPhone 上连接", "打开「文件」→ 浏览 → … → 连接服务器，按提示输入共享地址和账号。"),
+            ("复制原片，结束共享", "将原片保存到共享目录。传输完成后，在电脑上关闭共享。"),
+        ), 1):
+            step = layout(space=12)
+            step.addWidget(label(f"  {number}  ", "accent"), 0, Qt.AlignTop)
+            info = layout(vertical=True)
+            info.addWidget(label(title, "heading"))
+            info.addWidget(label(text, "muted", True))
+            step.addLayout(info, 1)
+            guide.addLayout(step)
+            if number < 3:
+                guide.addWidget(style.line())
+        guide.addStretch()
+        body.addWidget(self.instructions, 1)
 
         # Right incoming monitor
         right = layout(vertical=True, space=9)
@@ -221,6 +250,7 @@ class SmbTransferDialog(QDialog):
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setTextElideMode(Qt.ElideMiddle)
+        style.table_style(self.table, 44)
         self.table.doubleClicked.connect(self._reveal_row)
         hdr = self.table.horizontalHeader()
         hdr.setSectionResizeMode(0, QHeaderView.Stretch)
@@ -232,8 +262,11 @@ class SmbTransferDialog(QDialog):
             "安全提示：主程序保持普通权限，仅开启与关闭共享时各弹出一次 UAC。临时账号仅对该接收目录有写入权限，关闭时自动删除；若当前网络为“公用网络”，会阻止自动开放防火墙。",
             "tiny", True,
         ))
-        body.addLayout(right, 1)
+        self.monitor = QWidget()
+        self.monitor.setLayout(right)
+        body.addWidget(self.monitor, 1)
         root.addLayout(body, 1)
+        root.addWidget(label("仅建议在可信的专用网络共享。关闭共享后，已接收的文件保留在电脑上。", "hint", True))
 
         self.progress = QProgressBar()
         self.progress.setTextVisible(False)
@@ -245,14 +278,15 @@ class SmbTransferDialog(QDialog):
         self.status_lbl = label("", "tiny")
         self.status_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.status_lbl.setWordWrap(True)
+        foot.addWidget(button("返回", lambda: self.switch_mode("choose"), "back", "flat"))
         foot.addWidget(self.status_lbl, 1)
-        self.import_btn = button("导入并刷新图库", self.import_received, "refresh")
-        self.archive_btn = button("按年月归档本次接收", self.archive_received, "archive")
+        self.import_btn = button("加入图库", self.import_received, "plus", "primary")
+        self.archive_btn = button("按年月归档", self.archive_received, "archive")
         self.import_btn.setEnabled(False)
         self.archive_btn.setEnabled(False)
-        foot.addWidget(self.import_btn)
+        foot.addWidget(self.toggle_btn)
         foot.addWidget(self.archive_btn)
-        foot.addWidget(button("关闭", self.reject))
+        foot.addWidget(self.import_btn)
         root.addLayout(foot)
 
         self.poll_timer = QTimer(self)
@@ -361,6 +395,13 @@ class SmbTransferDialog(QDialog):
     def _apply_state(self, *, is_leftover: bool = False):
         active = self.state is not None
         busy = self.job is not None
+        monitor = active or bool(self.ready_paths)
+        self.config.setVisible(not active)
+        self.connection.setVisible(active)
+        self.monitor.setVisible(monitor)
+        self.instructions.setVisible(not monitor)
+        self.import_btn.setVisible(monitor)
+        self.archive_btn.setVisible(monitor)
         self.toggle_btn.setText("关闭并清理共享" if active else "开启临时共享")
         role = "" if active else "primary"
         self.toggle_btn.setProperty("role", role)
@@ -614,6 +655,14 @@ class SmbTransferDialog(QDialog):
             self.poll_timer.stop()
             return True
         return False
+
+    def switch_mode(self, mode):
+        if self.job:
+            self.status_lbl.setText("请等待当前操作完成后再切换。")
+            return
+        if self._confirm_close():
+            self.next_mode = mode
+            super().reject()
 
     def reject(self):
         if self._confirm_close():

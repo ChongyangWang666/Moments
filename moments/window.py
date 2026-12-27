@@ -106,7 +106,7 @@ class ImportPopup(QFrame):
         self._active_idx = -1
         self.setObjectName("importPopup")
         self.setFocusPolicy(Qt.StrongFocus)
-        self.setFixedSize(282, 207)
+        self.setFixedSize(303, 207)
         shadow = QGraphicsDropShadowEffect(self)
         shadow.setBlurRadius(24)
         shadow.setOffset(0, 6)
@@ -114,7 +114,7 @@ class ImportPopup(QFrame):
         self.setGraphicsEffect(shadow)
         col = layout(self, True, 2, (7, 7, 7, 7))
         self.rows = [
-            ImportRow("folder", "添加文件夹", "建立索引，原片保留在原处", lambda: self._trigger(on_folder), self),
+            ImportRow("folder", "本地照片与视频", "选择本地文件夹，原片保留在原处", lambda: self._trigger(on_folder), self),
             ImportRow("phone", "手机传图", "扫码上传或通过 SMB 共享传入", lambda: self._trigger(on_transfer), self),
             ImportRow("cloud", "iCloud 照片", "盘点、分批下载与复查", lambda: self._trigger(on_icloud), self),
         ]
@@ -304,7 +304,7 @@ class Window(QMainWindow):
         self.filter_btn=button("筛选",None,"options","filterToggle","排序、来源、状态和日期跳转")
         self.filter_btn.setCheckable(True)
         top.addWidget(self.filter_btn)
-        self.add_btn=button("导入",self.toggle_import_popup,"plus","primary","添加文件夹、手机传图或 iCloud 照片")
+        self.add_btn=button("导入",self.toggle_import_popup,"plus","primary","本地照片与视频、手机传图或 iCloud 照片")
         self.import_dot=QFrame(self.add_btn)
         self.import_dot.setFixedSize(9,9)
         self.import_dot.setAttribute(Qt.WA_TransparentForMouseEvents)
@@ -380,17 +380,19 @@ class Window(QMainWindow):
             strip.addWidget(chip)
         strip.addStretch()
         self.group=QButtonGroup(self)
+        switch, group_row = panel("switch", False, 0, (2,2,2,2))
+        strip.addWidget(switch)
         for index,name in [(2,"年"),(1,"月"),(0,"日")]:
-            segment=button(name,role="segment",tip="按"+name+"分组")
+            segment=button(name,role="switchItem",tip="按"+name+"分组")
             segment.setCheckable(True)
             self.group.addButton(segment,index)
-            strip.addWidget(segment)
+            group_row.addWidget(segment)
         self.group.button(1).setChecked(True)
         self.group.idClicked.connect(lambda _:self.filter())
         strip.addSpacing(8)
         zoom=QSlider(Qt.Horizontal)
         zoom.setRange(115,310)
-        zoom.setValue(174)
+        zoom.setValue(210)
         zoom.setMaximumWidth(102)
         zoom.setMinimumWidth(48)
         zoom.setToolTip("调整缩略图大小")
@@ -430,7 +432,7 @@ class Window(QMainWindow):
         self.welcome,center=panel("",True,12)
         center.addStretch(2)
         center.addWidget(WelcomeArt(),0,Qt.AlignCenter)
-        self.start=button("添加照片文件夹",self.choose,"folder","primary","支持拖入多个本地文件夹 · 仅建立索引")
+        self.start=button("添加照片来源",self.choose,"folder","primary","支持拖入多个本地文件夹 · 仅建立索引")
         self.start.setMinimumSize(196,43)
         center.addWidget(self.start,0,Qt.AlignCenter)
         center.addWidget(label("或拖入文件夹。只建立索引，原片留在原处。\n手机传图或 iCloud 照片请点击右上角“导入”。","muted"),0,Qt.AlignCenter)
@@ -457,10 +459,9 @@ class Window(QMainWindow):
         row.addWidget(self.stop)
         self.all_btn=button("全选当前范围",self.toggle_select_all,"check","flat")
         row.addWidget(self.all_btn)
-        row.addWidget(button("",self.show_help,"info","flat","使用帮助"))
         right.addWidget(status)
         self.short=[]
-        for seq,fn in [("F5",self.scan),("Ctrl+F",self.search.setFocus),("Ctrl+O",self.choose),
+        for seq,fn in [("F1",self.show_help),("F5",self.scan),("Ctrl+F",self.search.setFocus),("Ctrl+O",self.choose),
                        ("Ctrl+,",self.open_settings),("Ctrl+Z",self.undo),("Ctrl+A",self.all_btn.click),
                        ("Esc",lambda:self.import_popup.close_popup(True) if self.import_popup.isVisible() else self.grid.select(set()))]:
             key=QShortcut(QKeySequence(seq),self)
@@ -610,9 +611,10 @@ class Window(QMainWindow):
         self.heading.setText(self.nav[self.tab][1])
         self.heading.setToolTip(self.heading.text())
 
-    def open_settings(self):
+    def open_settings(self, page=0):
         dlg=SettingsDialog(self,self.catalog.folder,self.settings,self.initial_decode)
         dlg.changed.connect(self.apply_settings)
+        dlg.show_page(int(page))
         dlg.exec()
         dlg.deleteLater()
 
@@ -679,7 +681,7 @@ class Window(QMainWindow):
             self.add_btn.setAccessibleName(msg)
         else:
             self.import_dot.hide()
-            msg="添加文件夹、手机传图或 iCloud 照片"
+            msg="本地照片与视频、手机传图或 iCloud 照片"
             self.add_btn.setToolTip(msg)
             self.add_btn.setAccessibleName(msg)
 
@@ -701,21 +703,20 @@ class Window(QMainWindow):
     def open_transfer(self):
         if self.busy():
             return
-        picker=TransferChoiceDialog(self,self.catalog)
-        ok=picker.exec()
-        choice=picker.choice
-        picker.deleteLater()
-        if not ok or not choice:
-            self.refresh_import_alerts()
-            return
-        if choice=="smb":
-            dlg=SmbTransferDialog(self,self.catalog)
-        else:
-            dlg=TransferDialog(self,self.catalog)
-        dlg.libraryChanged.connect(self._on_icloud_library_changed)
-        dlg.openBatchRequested.connect(self.open_archive_batch)
-        dlg.exec()
-        dlg.deleteLater()
+        choice="choose"
+        while choice:
+            if choice=="choose":
+                picker=TransferChoiceDialog(self,self.catalog)
+                choice=picker.choice if picker.exec() else None
+                picker.deleteLater()
+                continue
+            cls=SmbTransferDialog if choice=="smb" else TransferDialog
+            dlg=cls(self,self.catalog)
+            dlg.libraryChanged.connect(self._on_icloud_library_changed)
+            dlg.openBatchRequested.connect(self.open_archive_batch)
+            dlg.exec()
+            choice=dlg.next_mode
+            dlg.deleteLater()
         self.refresh_import_alerts()
 
     def open_archive_batch(self,batch_id):
@@ -1008,6 +1009,9 @@ class Window(QMainWindow):
     def manage(self):
         if self.busy():
             return
+        if self.archive_center.is_busy():
+            self.status.setText("请等待归档任务结束后再管理来源。")
+            return
         d=SourceDialog(self,self.catalog)
         ok=d.exec()
         if ok or d.dirty:
@@ -1032,7 +1036,11 @@ class Window(QMainWindow):
             return
         if not self.sources:
             self.items=[]
+            self.grid.cache.clear()
             self.filter()
+            self.update_nav_counts()
+            if self.tab=="archive_center":
+                self.archive_center.activate()
             return
         self.job=Task(self,lambda ctl:self.catalog.scan(ctl,ids,revalidate=not startup))
         self.job.progress.connect(self.on_progress)
@@ -1401,13 +1409,8 @@ class Window(QMainWindow):
             self.open_archive_batch(jump_bid)
 
     def show_help(self):
-        QMessageBox.information(self,"使用帮助  ·  "+VERSION,
-            "1   点击右上角“导入”可选择“添加文件夹”、“手机传图”或“iCloud 照片”，也可直接拖入本地文件夹。iCloud 网页原片请先下载并解压。外接盘变动后按 F5 刷新。\n\n"
-            "2   双击打开。滚轮或左右键翻页，Ctrl + 滚轮缩放，长按照片或按住空格播放实况，F 收藏，Delete 确认删除（Enter 确认，Esc 取消），F11 全屏，Esc 返回。\n\n"
-            "3   单击选中，Ctrl 多选，Shift 连选，“全选当前范围”/ Ctrl+A 再次点击可取消全选，Esc 清空。切换左侧视图自动重置筛选（保留排序、分组与缩放）。“全部项目”等视图可通过“筛选 → 全部状态”筛选在线或离线；“待整理”排除纯离线项，支持按问题类型筛选。选中后可在选择栏点击“更多 → 删除”、右键或按 Delete 批量移入回收站。右键看详情、校时、管理实况。选中一张照片和一个视频可手动配对。按 Ctrl+, 打开设置切换配色与解码方式。\n\n"
-            "4   按年月归档默认使用已选项目，未选择时使用当前筛选结果。预览后确认才复制。日期未知、实况缺件默认暂缓。\n\n"
-            "5   归档目录会自动加入来源。详情中可逐份移入回收站。外部删除全部副本后，刷新可在“缺失文件”中查看。\n\n"
-            "图库记录和缓存保存在本机。iCloud 盘点不登录 Apple 账户，仅读取本机可见目录状态。")
+        self.import_popup.close_popup(restore_focus=False)
+        self.open_settings(2)
 
     def closeEvent(self,event):
         if hasattr(self,"import_popup") and self.import_popup.isVisible():

@@ -60,11 +60,11 @@ class TestB03ImportMenu(unittest.TestCase):
             self.app.processEvents()
             pop = self.win.import_popup
             self.assertTrue(pop.isVisible())
-            self.assertEqual((pop.x(), pop.y(), pop.width(), pop.height()), (948, 65, 282, 207))
+            self.assertEqual((pop.x(), pop.y(), pop.width(), pop.height()), (927, 65, 303, 207))
             self.assertEqual(
                 [(r.title_lbl.text(), r.sub_lbl.text()) for r in pop.rows],
                 [
-                    ("添加文件夹", "建立索引，原片保留在原处"),
+                    ("本地照片与视频", "选择本地文件夹，原片保留在原处"),
                     ("手机传图", "扫码上传或通过 SMB 共享传入"),
                     ("iCloud 照片", "盘点、分批下载与复查"),
                 ],
@@ -72,7 +72,7 @@ class TestB03ImportMenu(unittest.TestCase):
             # Check exact row geometry inside window coordinates.
             for idx, exp_y in enumerate((73, 137, 201)):
                 pt = pop.rows[idx].mapTo(self.win, pop.rows[idx].rect().topLeft())
-                self.assertEqual((pt.x(), pt.y(), pop.rows[idx].width(), pop.rows[idx].height()), (956, exp_y, 266, 62))
+                self.assertEqual((pt.x(), pt.y(), pop.rows[idx].width(), pop.rows[idx].height()), (935, exp_y, 287, 62))
             # Min window keeps popup right-aligned inside client area.
             self.win.resize(975, 600)
             self.app.processEvents()
