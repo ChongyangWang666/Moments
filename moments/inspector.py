@@ -16,7 +16,7 @@ from .recycle import local_pairs
 
 def tiny_icon(name):
     x=label()
-    x.setPixmap(icon(name,style.palette()["muted"]).pixmap(16,16))
+    x.setPixmap(icon(name,style.palette()["inspector_icon"]).pixmap(16,16))
     return x
 
 
@@ -36,23 +36,23 @@ class Inspector(QScrollArea):
         self.setObjectName("inspector")
         t=style.palette()
         self.setStyleSheet(f"""
-          QScrollArea#inspector,QWidget#sheet {{background:{t['surface']};border:none}}
-          QScrollBar:vertical {{background:{t['surface']};width:8px}}
-          QScrollBar::handle:vertical {{background:{t['hover']}}}
-          QLabel {{font-size:13px;color:{t['ink']}}}
-          QLabel#hero {{font-size:19px;font-weight:bold;color:{t['ink']}}}
-          QLabel#sub {{color:{t['muted']};font-size:12px}}
-          QLabel#datum {{color:{t['text']};font-size:12px}}
-          QLabel#section {{color:{t['ink']};font-size:14px;font-weight:bold}}
-          QLabel#state {{color:{t['success']};font-size:12px}}
-          QLabel#attention {{color:{t['note_fg']};font-size:12px}}
-          QFrame#rule {{background:{t['border']}}}
-          QFrame#place {{background:{t['status']};border-radius:8px}}
+          QScrollArea#inspector,QWidget#sheet {{background:{t['inspector_bg']};border:none}}
+          QScrollBar:vertical {{background:{t['inspector_bg']};width:8px}}
+          QScrollBar::handle:vertical {{background:{t['inspector_mini_hover']}}}
+          QLabel {{font-size:13px;color:{t['inspector_text']}}}
+          QLabel#hero {{font-size:19px;font-weight:bold;color:{t['inspector_text']}}}
+          QLabel#sub {{color:{t['inspector_sub']};font-size:12px}}
+          QLabel#datum {{color:{t['inspector_datum']};font-size:12px}}
+          QLabel#section {{color:{t['inspector_section']};font-size:14px;font-weight:bold}}
+          QLabel#state {{color:{t['inspector_state']};font-size:12px}}
+          QLabel#attention {{color:{t['inspector_alert']};font-size:12px}}
+          QFrame#rule {{background:{t['inspector_rule']}}}
+          QFrame#place {{background:{t['inspector_card']};border-radius:8px}}
           QPushButton#mini,QPushButton#trash {{padding:4px;border:0;background:transparent;border-radius:5px}}
-          QPushButton#mini:hover {{background:{t['hover']}}}
-          QPushButton#trash:hover {{background:{t['danger_bg']}}}
-          QPushButton#groupTrash {{background:transparent;color:{t['danger']};border:none;font-size:12px;padding:3px 7px}}
-          QPushButton#groupTrash:hover {{background:{t['danger_bg']}}}
+          QPushButton#mini:hover {{background:{t['inspector_mini_hover']}}}
+          QPushButton#trash:hover {{background:{t['inspector_danger_hover']}}}
+          QPushButton#groupTrash {{background:transparent;color:{t['inspector_danger']};border:none;font-size:12px;padding:3px 7px}}
+          QPushButton#groupTrash:hover {{background:{t['inspector_danger_hover']}}}
         """)
 
     def section(self,name,glyph,value="",alert=False):
@@ -99,11 +99,11 @@ class Inspector(QScrollArea):
             row.addWidget(badge)
         if f.available:
             open_btn=button("",lambda f=f:reveal(Path(f.path).parent),role="mini",tip="打开所在目录\n"+f.path)
-            open_btn.setIcon(icon("folder",style.palette()["accent_text"]))
+            open_btn.setIcon(icon("folder",style.palette()["inspector_folder"]))
             row.addWidget(open_btn)
             if f.kind!="extra" and not scoped_out:
                 delete=button("",lambda f=f:self.remove([f]),role="trash",tip="移入回收站\n"+f.path)
-                delete.setIcon(icon("trash",style.palette()["danger"]))
+                delete.setIcon(icon("trash",style.palette()["inspector_danger"]))
                 delete.setAccessibleName("删除 "+f.path)
                 row.addWidget(delete)
         box.addLayout(row)
@@ -136,8 +136,7 @@ class Inspector(QScrollArea):
         self._playback_reason=None
         f=item.main
         stamp=datetime.fromisoformat(item.stamp) if item.stamp else None
-        self.col.addWidget(Elided(Path(f.path).name,"hero"))
-        self.col.addWidget(label(stamp.strftime("%Y 年 %m 月 %d 日") if stamp else "日期待确认","sub"))
+        self.col.addWidget(label(stamp.strftime("%Y 年 %m 月 %d 日") if stamp else "日期待确认","hero"))
         if stamp:
             row=layout()
             clock=label(stamp.strftime("%H:%M:%S")+("   "+f.zone if f.zone and not f.corrected else ""),"sub")
@@ -221,7 +220,7 @@ class Inspector(QScrollArea):
             dir_row.addWidget(dir_lbl,1)
             if any(x.available for x in g.files+g.extras):
                 open_dir=button("",lambda p=g.parent:reveal(Path(p)),role="mini",tip="打开目录\n"+g.parent)
-                open_dir.setIcon(icon("folder",style.palette()["accent_text"]))
+                open_dir.setIcon(icon("folder",style.palette()["inspector_folder"]))
                 dir_row.addWidget(open_dir)
             self.col.addLayout(dir_row)
             for part in g.files+g.extras:

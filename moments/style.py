@@ -161,7 +161,10 @@ for _t in THEMES.values():
     _t.update(danger="#ff9693" if _t["dark"] else "#b9343a",
               danger_bg="#482930" if _t["dark"] else "#fff0ef",
               success="#67d7ab" if _t["dark"] else "#137656",
-              success_bg="#153d37" if _t["dark"] else "#e6f6f0")
+              success_bg="#153d37" if _t["dark"] else "#e6f6f0",
+              # The viewer always uses a dark canvas, including in light themes.
+              viewer_favorite="#ff829f", inspector_danger="#efb3ad",
+              inspector_danger_hover="#59383d")
 THEME_ORDER = ("sky", "paper", "sage", "slate", "charcoal", "midnight")
 CURRENT_THEME = "sky"
 
@@ -303,13 +306,19 @@ class Elided(QLabel):
         self.setObjectName(role)
         self.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
         self.setMinimumWidth(15)
+        self.set_original(text)
+
+    def set_original(self,text,tip=None):
         self.original=text
-        self.setToolTip(text)
-        self.setText(text)
+        self.setToolTip(text if tip is None else tip)
+        self._fit()
+
+    def _fit(self):
+        self.setText(self.fontMetrics().elidedText(self.original,Qt.ElideMiddle,max(0,self.width()-2)))
 
     def resizeEvent(self,event):
         super().resizeEvent(event)
-        self.setText(self.fontMetrics().elidedText(self.original,Qt.ElideMiddle,self.width()-2))
+        self._fit()
 
 
 def label(text="", style="", wrap=False):
@@ -322,6 +331,12 @@ def label(text="", style="", wrap=False):
     return box
 
 
+def _button_icon(glyph, role):
+    if role == "dark":
+        return icon(glyph, palette()["viewer_text"])
+    return icon(glyph, "#ffffff" if role == "primary" else MUTED)
+
+
 def button(text="", fn=None, glyph="", role="", tip=""):
     b=QPushButton((" "+text) if glyph and text and not text.startswith(" ") else text)
     b.setAutoDefault(False)
@@ -331,7 +346,7 @@ def button(text="", fn=None, glyph="", role="", tip=""):
     if glyph:
         b.setProperty("glyph",glyph)
         b.setProperty("role",role)
-        b.setIcon(icon(glyph,"#ffffff" if role in ("primary","dark") else MUTED))
+        b.setIcon(_button_icon(glyph,role))
         b.setIconSize(QSize(17,17))
     if role:
         b.setObjectName(role)
@@ -346,7 +361,7 @@ def refresh_icons(root):
         glyph=b.property("glyph")
         if glyph and not (b.isCheckable() and b.objectName()=="nav"):
             role=b.property("role")
-            b.setIcon(icon(glyph,"#ffffff" if role in ("primary","dark") else MUTED))
+            b.setIcon(_button_icon(glyph,role))
     for w in root.findChildren(BrandMark):
         w.update()
     for w in root.findChildren(FilterBox):
