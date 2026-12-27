@@ -139,7 +139,7 @@ class _ThumbLoader(QThread):
             self._queued_keys.clear()
             self._cond.notify_all()
         if self.isRunning():
-            self.wait(1500)
+            self.wait()
 
     def run(self):
         while True:
@@ -206,7 +206,7 @@ class StatusTableModel(QAbstractTableModel):
             self.exec_map = exec_map
         if clear_checked:
             self.checked.clear()
-        else:
+        elif self.checked:
             valid = {r["item_key"] for r in self.rows}
             self.checked.intersection_update(valid)
         self.endResetModel()
@@ -444,8 +444,10 @@ class ArchiveCenter(QWidget):
         self.since_last_active = False
         self.check_job: Task | None = None
         self.load_job: Task | None = None
+        self.filter_job: Task | None = None
         self.load_gen = 0
         self.snapshot_loading = False
+        self._load_note = ""
         self._cursor_cache: tuple[int, tuple[int, ...], tuple] | None = None
         self.rescan_job: Task | None = None
         self._retiring_jobs: set[Task] = set()
@@ -559,7 +561,7 @@ class ArchiveCenter(QWidget):
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
         self._search_timer.timeout.connect(lambda: self._apply_status_filters(clear_checked=False))
-        self.search_edit.textChanged.connect(lambda: self._search_timer.start(180))
+        self.search_edit.textChanged.connect(self._queue_search)
         frow.addWidget(self.search_edit)
         col.addLayout(frow)
 
@@ -697,6 +699,8 @@ class ArchiveCenter(QWidget):
         self.detail_table.verticalHeader().setDefaultSectionSize(28)
         self.detail_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.detail_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.detail_table.setMinimumHeight(76)
+        self.detail_table.doubleClicked.connect(self._show_full_paths)
         self.detail_table.setTextElideMode(Qt.ElideMiddle)
         self.detail_table.setItemDelegateForColumn(1, PathElideDelegate(self.detail_table))
         self.detail_table.setItemDelegateForColumn(2, PathElideDelegate(self.detail_table))
@@ -716,16 +720,20 @@ class ArchiveCenter(QWidget):
 
         path_bar, pcol = panel("settingsCard", True, 3, (8, 5, 8, 5))
         src_p_row = layout(space=6)
-        self.detail_src_full = label("源路径：选择一条明细可查看或复制完整路径", "tiny", True)
-        self.detail_src_full.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.detail_src_full = QLineEdit()
+        self.detail_src_full.setReadOnly(True)
+        self.detail_src_full.setFixedHeight(26)
+        self.detail_src_full.setStyleSheet("border:none;background:transparent;padding:0;font-size:13px;")
         self.btn_copy_src_path = button("复制源路径", lambda: self._copy_detail_row_path("source_path"), role="flat")
         self.btn_copy_src_path.setEnabled(False)
         src_p_row.addWidget(self.detail_src_full, 1)
         src_p_row.addWidget(self.btn_copy_src_path)
         pcol.addLayout(src_p_row)
         dst_p_row = layout(space=6)
-        self.detail_dst_full = label("目标路径：—", "tiny", True)
-        self.detail_dst_full.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.detail_dst_full = QLineEdit()
+        self.detail_dst_full.setReadOnly(True)
+        self.detail_dst_full.setFixedHeight(26)
+        self.detail_dst_full.setStyleSheet("border:none;background:transparent;padding:0;font-size:13px;")
         self.btn_copy_dst_path = button("复制目标路径", lambda: self._copy_detail_row_path("dest_path"), role="flat")
         self.btn_copy_dst_path.setEnabled(False)
         dst_p_row.addWidget(self.detail_dst_full, 1)
@@ -741,7 +749,8 @@ class ArchiveCenter(QWidget):
     # ---------- Activation & target management ----------
 
     def is_busy(self) -> bool:
-        return bool(self.check_job or self.load_job or self.copying)
+        return bool(self.check_job or self.load_job or self.filter_job or self.copying or self.rescan_job
+                    or (self._closing and any(job.isRunning() for job in self._retiring_jobs)))
 
     def refresh_theme(self):
         self.status_model.refresh_theme()
@@ -859,7 +868,14 @@ class ArchiveCenter(QWidget):
             old.control.cancel.set()
         self._reset_check_ui()
 
+    def _cancel_filter(self):
+        if self.filter_job:
+            job, self.filter_job = self.filter_job, None
+            self._retiring_jobs.add(job)
+            job.control.cancel.set()
+
     def _cancel_snapshot_load(self):
+        self._cancel_filter()
         self.load_gen += 1
         if self.load_job is not None:
             old = self.load_job
@@ -917,10 +933,12 @@ class ArchiveCenter(QWidget):
             return
         self.current_target_id = new_row["id"]
         self._reload_targets(select_path=new_row["root"])
-        self._load_current_snapshot()
         self.start_recheck()
 
-    def _load_current_snapshot_async(self):
+    def _load_current_snapshot_async(self, note=""):
+        self._load_note = note
+        self.banner.hide()
+        self._banner_action = None
         self._cancel_snapshot_load()
         if not self.current_target_id:
             self.snapshot = {}
@@ -937,6 +955,7 @@ class ArchiveCenter(QWidget):
         sid = int(self.source_box.currentData() or 0)
         lgen = self.load_gen
         self.snapshot_loading = True
+        self.banner_btn.setEnabled(False)
         self.snapshot = {}
         self.exec_map = {}
         self._cursor_cache = None
@@ -951,7 +970,7 @@ class ArchiveCenter(QWidget):
             ctl.check()
             snap = astat.load_snapshot(self.catalog, tid, source_id=sid, include_evidence=False)
             ctl.check()
-            ex = astat.latest_execution_map(self.catalog, tid)
+            ex = astat.latest_execution_map(self.catalog, tid, sid)
             ctl.check()
             ord_ids = tuple(sorted([sid] if sid else astat.ordinary_source_ids(self.catalog)))
             cur_info = astat.scope_cursors_map(self.catalog, tid, ord_ids)
@@ -994,6 +1013,8 @@ class ArchiveCenter(QWidget):
         self._cursor_cache = cur_cache
         self._update_target_header()
         self._apply_status_filters(clear_checked=True)
+        if self._load_note:
+            self.target_state_lbl.setText(self._load_note)
 
     def _load_current_snapshot(self):
         self._cancel_snapshot_load()
@@ -1008,7 +1029,7 @@ class ArchiveCenter(QWidget):
         sid = int(self.source_box.currentData() or 0)
         self.snapshot = astat.load_snapshot(self.catalog, self.current_target_id, source_id=sid)
         _attach_search_blobs(self.snapshot.get("rows", []))
-        self.exec_map = astat.latest_execution_map(self.catalog, self.current_target_id)
+        self.exec_map = astat.latest_execution_map(self.catalog, self.current_target_id, int(self.source_box.currentData() or 0))
         ord_ids = tuple(sorted([sid] if sid else astat.ordinary_source_ids(self.catalog)))
         self._cursor_cache = (self.current_target_id, ord_ids, astat.scope_cursors_map(self.catalog, self.current_target_id, ord_ids))
         self._update_target_header()
@@ -1019,6 +1040,9 @@ class ArchiveCenter(QWidget):
             return
         if self.check_job is not None:
             self._cancel_current_check()
+        self._cancel_snapshot_load()
+        self._banner_action = None
+        self.banner.hide()
         tid = self.current_target_id
         trow = astat.get_target(self.catalog, tid)
         if not trow:
@@ -1116,18 +1140,17 @@ class ArchiveCenter(QWidget):
         self._reset_check_ui()
         if err:
             warn(self, err)
-            self._load_current_snapshot()
-            self.target_state_lbl.setText(f"核对失败：{err}")
+            self._load_current_snapshot_async(f"核对失败：{err}")
             return
         if isinstance(res, dict) and res.get("stale"):
             self._update_bottom_bar()
             return
         if stopped:
-            self._load_current_snapshot()
-            self.target_state_lbl.setText("核对已停止，未核对项保持待复核")
+            self._load_current_snapshot_async("核对已停止，未核对项保持待复核")
             return
         self.snapshot = res
-        self.exec_map = astat.latest_execution_map(self.catalog, self.current_target_id)
+        self._cursor_cache = None
+        self.exec_map = astat.latest_execution_map(self.catalog, self.current_target_id, int(self.source_box.currentData() or 0))
         self._set_count_labels(calculating=False, counts=res.get("counts"))
         self._update_target_header()
         self._apply_status_filters(clear_checked=True)
@@ -1151,6 +1174,13 @@ class ArchiveCenter(QWidget):
             else:
                 btn.setText(f"{names[key]} 0")
 
+    def _queue_search(self):
+        self._cancel_filter()
+        self._search_timer.start(180)
+        self.preview_btn.setEnabled(False)
+        self.banner.hide()
+        self._banner_action = None
+
     def _set_status_filter(self, key: str):
         self.status_filter = key
         for k, b in self.count_btns.items():
@@ -1161,54 +1191,79 @@ class ArchiveCenter(QWidget):
         self.since_last_active = self.since_btn.isChecked()
         self._apply_status_filters(clear_checked=True)
 
-    def _scoped_rows(self) -> tuple[list[dict], bool, int]:
-        rows = list(self.snapshot.get("rows", []))
+    def _apply_status_filters(self, *, clear_checked: bool):
+        self._search_timer.stop()
+        self._cancel_filter()
+        if self._closing or self.snapshot_loading or self.check_job:
+            return
+        # Capture plain data on the GUI thread. Never read a widget from a worker.
+        rows = self.snapshot.get("rows", [])
+        exec_map = self.exec_map
+        ex_want = self.exec_filter.currentData()
+        term = self.search_edit.text().casefold().strip()
+        state = self.status_filter
         has_baseline = True
-        cursor_seq = 0
+        per_src = None
         if self.since_last_active and self.current_target_id:
             sid = int(self.source_box.currentData() or 0)
             ord_ids = tuple(sorted([sid] if sid else astat.ordinary_source_ids(self.catalog)))
-            if self._cursor_cache and self._cursor_cache[0] == self.current_target_id and self._cursor_cache[1] == ord_ids:
-                has_baseline, per_src, _, _ = self._cursor_cache[2]
-            else:
+            if not self._cursor_cache or self._cursor_cache[:2] != (self.current_target_id, ord_ids):
                 cur_info = astat.scope_cursors_map(self.catalog, self.current_target_id, ord_ids)
                 self._cursor_cache = (self.current_target_id, ord_ids, cur_info)
-                has_baseline, per_src, _, _ = cur_info
-            if not has_baseline:
-                return [], False, 0
-            cursor_seq = min(per_src.values()) if per_src else 0
-            rows = [r for r in rows if astat.item_is_new_for_cursors(r["item"], per_src)]
-        ex_want = self.exec_filter.currentData()
-        if ex_want:
-            rows = [r for r in rows if (self.exec_map.get(r["item_key"], {}).get("result") == ex_want)]
-        term = self.search_edit.text().casefold().strip()
-        if term:
-            rows = [
-                r for r in rows
-                if term in (r.get("_blob") if "_blob" in r else (
+            has_baseline, per_src, _, _ = self._cursor_cache[2]
+
+        def compute(control=None):
+            scoped = rows if has_baseline else []
+            if per_src is not None and has_baseline:
+                scoped = [r for r in scoped if astat.item_is_new_for_cursors(r["item"], per_src)]
+            if control:
+                control.check()
+            if ex_want:
+                scoped = [r for r in scoped if exec_map.get(r["item_key"], {}).get("result") == ex_want]
+            if term:
+                scoped = [r for r in scoped if term in (r["_blob"] if "_blob" in r else (
                     r["item"].main.path + "\n" + r["reason"] + "\n" + "\n".join(r.get("target_paths", []))
-                ).casefold())
-            ]
-        return rows, has_baseline, cursor_seq
+                ).casefold())]
+            if control:
+                control.check()
+            counts = astat._counts_from_rows(scoped)
+            visible = [r for r in scoped if r["status"] == state] if state else scoped
+            return counts, visible
 
-    def _filtered_rows(self) -> tuple[list[dict], bool, int]:
-        rows, has_baseline, cursor_seq = self._scoped_rows()
-        if not has_baseline:
-            return [], False, 0
-        if self.status_filter:
-            rows = [r for r in rows if r["status"] == self.status_filter]
-        return rows, has_baseline, cursor_seq
+        def publish(result):
+            counts, visible = result
+            self._set_count_labels(calculating=False, counts=counts)
+            self.status_model.set_rows(visible, exec_map, clear_checked=clear_checked)
+            self._update_banner(has_baseline=has_baseline, visible_count=len(visible))
+            self._update_bottom_bar(has_baseline=has_baseline)
 
-    def _apply_status_filters(self, *, clear_checked: bool):
-        if self.snapshot_loading:
+        if len(rows) < 5000:
+            publish(compute())
             return
-        scoped, has_baseline, _ = self._scoped_rows()
-        counts = astat._counts_from_rows(scoped) if has_baseline else astat._counts_from_rows([])
-        self._set_count_labels(calculating=False, counts=counts)
-        rows = [r for r in scoped if r["status"] == self.status_filter] if (has_baseline and self.status_filter) else scoped
-        self.status_model.set_rows(rows, self.exec_map, clear_checked=clear_checked)
-        self._update_banner(has_baseline=has_baseline, visible_count=len(rows))
-        self._update_bottom_bar(has_baseline=has_baseline)
+        self.banner.hide()
+        self._banner_action = None
+        self.preview_btn.setEnabled(False)
+        self._set_count_labels(calculating=True, counts=None)
+        self.bottom_summary.setText("正在筛选…")
+        job = Task(self, compute)
+        self.filter_job = job
+
+        def finished():
+            self._retiring_jobs.discard(job)
+            job.deleteLater()
+            if self.filter_job is not job or self._closing:
+                return
+            self.filter_job = None
+            if job.error or job.stopped:
+                self.status_model.set_rows([], {}, clear_checked=True)
+                self._set_count_labels(calculating=False, counts=None)
+                self.bottom_summary.setText(job.error or "筛选已停止")
+                self.preview_btn.setEnabled(False)
+                return
+            publish(job.result)
+
+        job.finished.connect(finished)
+        job.start()
 
     def _update_target_header(self):
         t = style.palette()
@@ -1265,6 +1320,9 @@ class ArchiveCenter(QWidget):
             suffix = f"（{'；'.join(extra)}）" if extra else ""
             self._show_banner(f"尚未完成首次全范围归档{suffix}。请先执行一次无筛选的“预览全部”。", "预览全部", self._preview_all_direct)
         elif self.since_last_active and visible_count == 0:
+            if self.status_filter or self.exec_filter.currentData() or self.search_edit.text().strip():
+                self._show_banner("当前条件下没有匹配的新增项目。", "清除筛选", self._clear_subfilters)
+                return
             self._show_banner("没有新导入的项目。", "查看历史未完成项", lambda: self.tabs.setCurrentIndex(1))
         elif self.snapshot.get("orphans"):
             n = len(self.snapshot["orphans"])
@@ -1276,6 +1334,7 @@ class ArchiveCenter(QWidget):
 
     def _show_banner(self, text: str, btn_text: str, action):
         self.banner_lbl.setText(text)
+        self.banner_btn.setEnabled(not self.snapshot_loading)
         self.banner_btn.setText(btn_text)
         self._banner_action = action
         self.banner.show()
@@ -1285,6 +1344,9 @@ class ArchiveCenter(QWidget):
             self._banner_action()
 
     def _update_bottom_bar(self, *, has_baseline: bool = True):
+        if self.filter_job:
+            self.preview_btn.setEnabled(False)
+            return
         if self.snapshot_loading:
             self.bottom_summary.setText("正在载入上次快照…")
             self.preview_btn.setEnabled(False)
@@ -1300,7 +1362,8 @@ class ArchiveCenter(QWidget):
             and not bool(self.snapshot.get("unsafe"))
             and not self.copying
         )
-        checked_rows = [r for r in self.status_model.rows if r["item_key"] in self.status_model.checked]
+        checked_rows = ([r for r in self.status_model.rows if r["item_key"] in self.status_model.checked]
+                        if self.status_model.checked else [])
         has_extra_filter = bool(self.search_edit.text().strip() or self.exec_filter.currentData())
         self.clear_sel_btn.setVisible(bool(checked_rows))
 
@@ -1322,7 +1385,7 @@ class ArchiveCenter(QWidget):
             self.preview_btn.setText("预览当前结果")
             self.bottom_summary.setText(f"当前筛选 {len(self.status_model.rows):,} 项（不会更新增量起点）")
 
-        can_preview = writable and bool(checked_rows or self.status_model.rows or (self.since_last_active and not has_baseline))
+        can_preview = writable and not self._search_timer.isActive() and bool(checked_rows or self.status_model.rows or (self.since_last_active and not has_baseline))
         self.preview_btn.setEnabled(can_preview)
         if not can_preview:
             if not self.current_target_id:
@@ -1350,7 +1413,7 @@ class ArchiveCenter(QWidget):
             self._open_row_action(index.row())
 
     def _open_row_action(self, row_idx: int):
-        if not (0 <= row_idx < len(self.status_model.rows)):
+        if self.is_busy() or self._search_timer.isActive() or not (0 <= row_idx < len(self.status_model.rows)):
             return
         r = self.status_model.rows[row_idx]
         st = r["status"]
@@ -1366,7 +1429,14 @@ class ArchiveCenter(QWidget):
         # Review: show exact reason and offer target dir / re-check.
         warn(self, f"{Path(r['item'].main.path).name}\n\n状态：待复核\n原因：{r['reason']}\n上次核对：{r.get('checked_at') or '尚未核对'}")
 
+    def _clear_subfilters(self):
+        self.search_edit.clear()
+        self.exec_filter.setCurrentIndex(0)
+        self._set_status_filter("")
+
     def _preview_all_direct(self):
+        if self.is_busy() or self._search_timer.isActive():
+            return
         self.since_last_active = False
         self.since_btn.setChecked(False)
         self._set_status_filter("")
@@ -1383,9 +1453,10 @@ class ArchiveCenter(QWidget):
         )
 
     def open_preview(self):
-        if not self.current_target_id or self.copying:
+        if not self.current_target_id or self.is_busy() or self._search_timer.isActive() or not self.preview_btn.isEnabled():
             return
-        checked_rows = [r for r in self.status_model.rows if r["item_key"] in self.status_model.checked]
+        checked_rows = ([r for r in self.status_model.rows if r["item_key"] in self.status_model.checked]
+                        if self.status_model.checked else [])
         has_extra = bool(self.search_edit.text().strip() or self.exec_filter.currentData())
         sid = int(self.source_box.currentData() or 0)
         if checked_rows:
@@ -1609,8 +1680,20 @@ class ArchiveCenter(QWidget):
         dst = str(row.get("dest_path") or "")
         self.detail_src_full.setText(f"源路径：{src or '—'}")
         self.detail_dst_full.setText(f"目标路径：{dst or '—'}")
+        for edit in (self.detail_src_full, self.detail_dst_full):
+            edit.setToolTip(edit.text())
+            edit.setCursorPosition(len(edit.text()))
         self.btn_copy_src_path.setEnabled(bool(src))
         self.btn_copy_dst_path.setEnabled(bool(dst))
+
+    def _show_full_paths(self, index):
+        if index.isValid():
+            box = QMessageBox(self)
+            box.setWindowTitle("完整路径")
+            box.setTextFormat(Qt.PlainText)
+            box.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
+            box.setText(self.detail_src_full.text() + "\n\n" + self.detail_dst_full.text())
+            box.exec()
 
     def _copy_text(self, text: str):
         if text:
@@ -1705,11 +1788,8 @@ class ArchiveCenter(QWidget):
         b = self._current_batch()
         if not b:
             return
-        _, items = archive._resolve_batch_items(self.catalog, b["batch_id"], "pending")
-        if not items:
-            return warn(self, "未找到对应的暂缓项目，请先刷新图库来源")
         self._launch_dialog(
-            items, mode=archive.MODE_MANUAL, scope_label="解决暂缓项并预览",
+            [], mode=archive.MODE_MANUAL, scope_label="解决暂缓项并预览",
             parent_batch_id=b["batch_id"], target_path=b["target_root"],
             source_id_override=self._batch_source_id(b),
         )
@@ -1724,6 +1804,7 @@ class ArchiveCenter(QWidget):
         self.rescan_job = job
 
         def done():
+            self._retiring_jobs.discard(job)
             if self.rescan_job is job:
                 self.rescan_job = None
             err = job.error
@@ -1745,7 +1826,7 @@ class ArchiveCenter(QWidget):
         p.mkdir(exist_ok=True)
         reveal(p)
 
-    def shutdown(self):
+    def shutdown(self, *, wait=True):
         self._closing = True
         self._cancel_current_check()
         self._cancel_snapshot_load()
@@ -1759,5 +1840,8 @@ class ArchiveCenter(QWidget):
             job.control.cancel.set()
         for job in jobs:
             if job.isRunning():
-                job.wait(2000)
-        self._retiring_jobs.clear()
+                self._retiring_jobs.add(job)
+                if wait:
+                    job.wait()
+            if not job.isRunning():
+                self._retiring_jobs.discard(job)

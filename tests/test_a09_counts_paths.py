@@ -51,6 +51,27 @@ class TestA09CountsPaths(unittest.TestCase):
         self.ac.deleteLater()
         self.app.processEvents()
 
+    def test_large_filter_drops_late_results_and_blocks_stale_actions(self):
+        from PySide6.QtTest import QTest
+        import time
+
+        ac = self.ac
+        ac.snapshot["rows"] *= 2000
+        ac.search_edit.setText("alpha")
+        ac._apply_status_filters(clear_checked=True)
+        self.assertIsNotNone(ac.filter_job)
+        self.assertFalse(ac.preview_btn.isEnabled())
+        ac.search_edit.setText("done_one")
+        self.assertFalse(ac.preview_btn.isEnabled())
+        ac._apply_status_filters(clear_checked=True)
+        deadline = time.monotonic() + 5
+        while (ac.filter_job or ac._retiring_jobs) and time.monotonic() < deadline:
+            QTest.qWait(10)
+        self.assertFalse(ac.is_busy())
+        self.assertEqual(ac.status_model.rowCount(), 2000)
+        self.assertEqual(ac.count_btns[astat.STATUS_VERIFIED].text(), "已校验 2,000")
+        self.assertTrue(ac.preview_btn.isEnabled())
+
     def test_counts_match_search_exec_and_status_filters(self):
         # Full scope: total=3, unarchived=2, verified=1.
         self.assertEqual(self.ac.count_btns[""].text(), "全部 3")
