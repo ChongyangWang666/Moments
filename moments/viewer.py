@@ -1,8 +1,8 @@
 from pathlib import Path
 from time import monotonic
 
-from PySide6.QtCore import Qt,QTimer,QUrl,Signal,QEvent
-from PySide6.QtGui import QPainter,QPixmap,QColor,QImage
+from PySide6.QtCore import Qt,QTimer,QSize,QUrl,Signal,QEvent
+from PySide6.QtGui import QPainter,QIcon,QPixmap,QColor
 from PySide6.QtMultimedia import QMediaPlayer,QAudioOutput
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (QDialog,QStackedWidget,QGraphicsView,QGraphicsScene,QSlider,
@@ -12,7 +12,7 @@ from . import media,style
 from .style import layout,panel,button,label,icon
 from .inspector import Inspector,RecycleDialog
 from .recycle import inspect_removal,execute_removal,default_targets
-from .previews import PhotoLoader
+from .previews import PhotoLoader,ThumbLoader
 from .timeline import cache_name
 
 
@@ -119,6 +119,9 @@ class Viewer(QDialog):
         self.setMinimumSize(760,500)
         t=style.palette()
         self.setStyleSheet(f"""
+            QFrame#viewerTools{{background:{t['surface']}}}
+            QFrame#viewerTools QPushButton,QFrame#viewerTools QLabel{{color:{t['ink']}}}
+            QFrame#viewerTools QPushButton:hover,QFrame#viewerTools QPushButton:checked{{background:{t['hover']};color:{t['accent_text']}}}
             QDialog,QStackedWidget,QGraphicsView,QVideoWidget{{background:{t['viewer_bg']};border:none}}
             QLabel{{color:{t['viewer_text']}}}
             QPushButton{{background:transparent;color:#f5fbff;border:none;border-radius:7px;padding:8px}}
@@ -171,28 +174,33 @@ class Viewer(QDialog):
         self.player.playbackStateChanged.connect(self.play_state)
         self.player.positionChanged.connect(self.position)
         self.player.durationChanged.connect(self.duration)
-        split=layout(self,space=0)
+        container=layout(self,vertical=True,space=0)
+        tools,top=panel("viewerTools",False,6,(14,6,14,6))
+        container.addWidget(tools)
+        split=layout(space=0)
+        container.addLayout(split,1)
         outer=layout(vertical=True,space=8,margins=(12,10,12,10))
         split.addLayout(outer,1)
-        top=layout(space=5)
-        top.addWidget(button("",self.reject,"back","dark","返回图库 · Esc"))
+        top.addWidget(button("返回图库",self.reject,"back","flat","返回图库 · Esc"))
         self.title=label("","name")
         self.title.setMinimumWidth(40)
         self.title.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
-        top.addWidget(self.title,1)
         self.counter=label("","quiet")
         top.addWidget(self.counter)
+        top.addSpacing(12)
+        top.addWidget(self.title,1)
         self.favorite=button("",self.toggle_fav,tip="收藏或取消收藏 · F")
         top.addWidget(self.favorite)
-        self.live=button("实况",self.toggle_live,"live","dark","长按照片或按住空格播放，松开返回静图")
+        self.live=button("实况",self.toggle_live,"live","flat","长按照片或按住空格播放，松开返回静图")
         top.addWidget(self.live)
         show_inspector=bool(self.prefs.get("default_inspector",True))
-        self.info_button=button("",self.show_info,"info","dark","隐藏详情" if show_inspector else "显示详情")
+        self.info_button=button("详情",self.show_info,"info","flat","隐藏详情" if show_inspector else "显示详情")
         self.info_button.setCheckable(True)
         self.info_button.setChecked(show_inspector)
+        top.addWidget(button("",self.correct_time,"clock","flat","修正拍摄时间"))
+        top.addWidget(button("",self.delete_current,"trash","flat","移入回收站 · Delete"))
+        top.addWidget(button("",self.full,"full","flat","切换全屏 · F11"))
         top.addWidget(self.info_button)
-        top.addWidget(button("",self.full,"full","dark","切换全屏 · F11"))
-        outer.addLayout(top)
         body=layout(space=2)
         self.previous=button("",lambda:self.move_by(-1),"left","dark","上一项 · ← 或向上滚动")
         body.addWidget(self.previous)
@@ -214,6 +222,20 @@ class Viewer(QDialog):
         self.info.setVisible(show_inspector)
         split.addWidget(self.info)
         outer.addLayout(body,1)
+        self.thumbs=ThumbLoader(self)
+        self.thumbs.decoded.connect(self.strip_image)
+        self.strip_buttons=[]
+        self.strip,strip=panel(space=5)
+        strip.addStretch()
+        for i in range(7):
+            btn=button("",lambda slot=i:self.jump(slot))
+            btn.setFixedSize(50,50)
+            btn.setIconSize(QSize(42,42))
+            btn.setFocusPolicy(Qt.NoFocus)
+            strip.addWidget(btn)
+            self.strip_buttons.append(btn)
+        strip.addStretch()
+        outer.addWidget(self.strip)
         self.photo_controls,bar=panel()
         self.caption=label("","quiet")
         self.caption.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
@@ -279,7 +301,7 @@ class Viewer(QDialog):
 
     def resizeEvent(self,event):
         super().resizeEvent(event)
-        self.info.setFixedWidth(min(410,max(282,round(self.width()*.265))))
+        self.info.setFixedWidth(min(360,max(282,round(self.width()*.23))))
 
     def toggle_fav(self):
         self.catalog.annotate([self.current],on=not self.current.favorite)
@@ -288,7 +310,7 @@ class Viewer(QDialog):
 
     def show_fav(self):
         value=self.current.favorite
-        self.favorite.setIcon(icon("heart","#ff829f" if value else "white",value))
+        self.favorite.setIcon(icon("heart","#ff829f" if value else style.palette()["muted"],value))
 
     def full(self):
         self.showNormal() if self.isFullScreen() else self.showFullScreen()
@@ -344,6 +366,60 @@ class Viewer(QDialog):
             self.index=min(self.index,len(self.items)-1)
         self.load()
 
+    def correct_time(self):
+        from .dialogs import TimeDialog
+        dlg=TimeDialog(self.parent(),[self.current])
+        if dlg.exec():
+            self.catalog.adjust(dlg.changes)
+            self.modified=True
+            self.changed.emit()
+            if not self.info.isHidden():
+                self.info.display(self.current,self._playback_info())
+            self.caption.setText((self.current.stamp or "日期待确认")[:19])
+        dlg.deleteLater()
+
+    def jump(self,slot):
+        step=self.strip_start+slot-self.index
+        if step:
+            self.move_by(step)
+
+    def update_strip(self):
+        self.thumbs.clear_pending()
+        self.strip.setVisible(len(self.items)>1)
+        self.strip_start=max(0,min(self.index-3,len(self.items)-7))
+        grid=getattr(self.parent(),"grid",None)
+        for slot,btn in enumerate(self.strip_buttons):
+            pos=self.strip_start+slot
+            btn.setVisible(pos<len(self.items))
+            if pos>=len(self.items):
+                continue
+            f=self.items[pos].main
+            btn.setToolTip(Path(f.path).name)
+            border=style.palette()["viewer_text"] if self.index==pos else "transparent"
+            btn.setStyleSheet(f"QPushButton{{padding:2px;border:2px solid {border};border-radius:6px}}")
+            btn.setIcon(icon("photo",style.palette()["viewer_quiet"]))
+            cached=grid.cache.get(f.key) if grid else None
+            if cached is not None and not cached.isNull():
+                self.strip_image((pos,f.key),cached)
+            else:
+                if not self.thumbs.isRunning():
+                    self.thumbs.start()
+                self.thumbs.request((pos,f.key),self.catalog.folder/"thumbnails"/cache_name(f))
+
+    def strip_image(self,key,image):
+        pos,file_key=key
+        slot=pos-self.strip_start
+        if self.closing or not 0<=slot<7 or pos>=len(self.items) or self.items[pos].main.key!=file_key:
+            return
+        if (pos==self.index and not self.full_quality and not self.picture.scene().items()
+                and self.current.main.available and self.stack.currentWidget() is self.message
+                and self.message.text()=="正在载入…"):
+            self.picture.load(QPixmap.fromImage(image))
+            self._switch_stack(self.picture)
+        size=min(image.width(),image.height())
+        square=image.copy((image.width()-size)//2,(image.height()-size)//2,size,size)
+        self.strip_buttons[slot].setIcon(QIcon(QPixmap.fromImage(square)))
+
     def move_by(self,step):
         if len(self.items)>1:
             now=monotonic()
@@ -356,9 +432,7 @@ class Viewer(QDialog):
     def thumbnail(self,f):
         grid=getattr(self.parent(),"grid",None)
         image=grid.cache.get(f.key) if grid else None
-        if image is None or image.isNull():
-            image=QImage(str(self.catalog.folder/"thumbnails"/cache_name(f)))
-        return image if not image.isNull() else None
+        return image if image is not None and not image.isNull() else None
 
     def decode_current(self):
         self.photos.request(self.current.main)
@@ -403,6 +477,7 @@ class Viewer(QDialog):
             self.show_photo()
         if self.full_quality and f.kind=="photo":
             self.ahead.start(100)
+        self.update_strip()
         self.title.setText(Path(f.path).name)
         self.title.setToolTip(f.path)
         self.counter.setText(f"{self.index+1} / {len(self.items)}    ")
@@ -751,6 +826,7 @@ class Viewer(QDialog):
         self.end_hold()
         self.decode_timer.stop()
         self.ahead.stop()
+        self.thumbs.stop()
         self.photos.close()
         self.player.stop()
         self.player.setSource(QUrl())
