@@ -20,3 +20,6 @@ release/
 /docs/0.4.3/**/*.png
 /output/pdf/我的图库-0.2.6-产品体验评审.pdf
 *.bundle
+
+# Local generated share and export artifacts
+/output/
