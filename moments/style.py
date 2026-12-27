@@ -2,18 +2,18 @@
 from PySide6.QtCore import Qt, QRectF, QSize, QPointF
 from PySide6.QtGui import QPixmap, QPainter, QColor, QIcon, QFont, QLinearGradient, QPainterPath, QPalette
 from PySide6.QtWidgets import (QPushButton,QLabel,QHBoxLayout,QVBoxLayout,QWidget,QFrame,QComboBox,
-                               QApplication,QSizePolicy)
+                               QApplication,QSizePolicy,QStyledItemDelegate,QStyleOptionViewItem,QStyle)
 from PySide6.QtSvg import QSvgRenderer
 
 THEMES = {
     "sky": dict(
         name="晴空浅蓝", desc="默认 · 清爽通透", dark=False,
-        accent="#285fbb", accent_hover="#194f9f", accent_soft="#c9e1ff", accent_text="#1e56ab",
+        accent="#245fc1", accent_hover="#194f9f", accent_soft="#d5e6ff", accent_text="#215ebf",
         nav_active_fg="#174e9a", flat_active_bg="#d3e6ff", flat_active_fg="#1b519d",
-        canvas="#f9fcff", surface="#ffffff", side="#e9f3ff", toolbar="#e2efff", status="#eff6ff",
-        border="#d6e7fb", input_border="#ccdef4", border_strong="#91b9ea", focus_border="#3771ce",
+        canvas="#ffffff", surface="#ffffff", side="#edf4ff", toolbar="#e2efff", status="#f5f8fc",
+        border="#dce4ee", input_border="#dce4ee", border_strong="#91b9ea", focus_border="#3771ce",
         hover="#eef6ff", import_hover="#edf5ff", nav_hover="#dbeaff", pressed="#d5e7ff", menu_selected="#dfedff", menu_selected_fg="#154990",
-        ink="#142e51", text="#193557", flat_fg="#344f76", muted="#506989",
+        ink="#192f4c", text="#354d69", flat_fg="#344f76", muted="#5f7188",
         tooltip_bg="#193757", tooltip_fg="#ffffff",
         note_bg="#fff6e7", note_fg="#885115",
         scroll_handle="#c1d7f1", scroll_hover="#95b7df",
@@ -157,6 +157,11 @@ THEMES = {
         dialog_bg="#1d2b45", dialog_path_bg="#131a24", dialog_path_fg="#cfdae8",
     ),
 }
+for _t in THEMES.values():
+    _t.update(danger="#ff9693" if _t["dark"] else "#b9343a",
+              danger_bg="#482930" if _t["dark"] else "#fff0ef",
+              success="#67d7ab" if _t["dark"] else "#137656",
+              success_bg="#153d37" if _t["dark"] else "#e6f6f0")
 THEME_ORDER = ("sky", "paper", "sage", "slate", "charcoal", "midnight")
 CURRENT_THEME = "sky"
 
@@ -166,6 +171,7 @@ INK = THEMES["sky"]["ink"]
 CANVAS = THEMES["sky"]["canvas"]
 FONT = "Microsoft YaHei UI"
 PATHS = {
+    "up":"M6 15l6-6 6 6",
     "settings":"M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z",
     "trash":"M3 6h18M9 6V3h6v3M5 6l1 14q0 1 1 1h10q1 0 1-1l1-14M10 10v7M14 10v7",
     "minus":"M4 12h16",
@@ -201,6 +207,7 @@ PATHS = {
     "undo":"M4 11c5-9 16-5 16 3 0 4-3 7-7 7M4 4v7h7",
     "link":"M10 7l3-3a5 5 0 0 1 7 7l-3 3M14 17l-3 3a5 5 0 0 1-7-7l3-3M8 16l8-8",
     "cloud":"M6.5 19h11a4.5 4.5 0 0 0 .9-8.9A6 6 0 0 0 6.7 8.4 4 4 0 0 0 6.5 19Z",
+    "qr":"M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h-3zM21 13v4M13 21h3M20 20h1v1h-1z",
     "phone":"M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM11 18h2",
     "calendar":"M3 5h18v16H3zM7 3v4M17 3v4M3 10h18M7 14h1m3 0h1m3 0h1M7 17h1m3 0h1",
 }
@@ -287,6 +294,22 @@ class FilterBox(QComboBox):
         painter=QPainter(self)
         self.chevron.paint(painter,self.width()-23,(self.height()-15)//2,15,15)
         painter.end()
+
+
+class Elided(QLabel):
+    def __init__(self,text,role=""):
+        super().__init__()
+        self.setTextFormat(Qt.PlainText)
+        self.setObjectName(role)
+        self.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
+        self.setMinimumWidth(15)
+        self.original=text
+        self.setToolTip(text)
+        self.setText(text)
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        self.setText(self.fontMetrics().elidedText(self.original,Qt.ElideMiddle,self.width()-2))
 
 
 def label(text="", style="", wrap=False):
@@ -386,7 +409,7 @@ def theme(app: QApplication, name="sky"):
     INK = t["ink"]
     CANVAS = t["canvas"]
     app.setStyle("Fusion")
-    app.setFont(font(15))
+    app.setFont(font(14))
     app.setPalette(_build_qpalette(t))
     app.setStyleSheet(f"""
     * {{color:{t['text']}; selection-color:white; selection-background-color:{t['accent']}}}
@@ -408,8 +431,23 @@ def theme(app: QApplication, name="sky"):
     QFrame#soft{{border-radius:10px}}
     QFrame#toolbar{{background:{t['toolbar']};border-radius:9px}}
     QFrame#status{{background:{t['status']};border-top:1px solid {t['border']}}}
-    QFrame#settingsCard{{background:{t['side']};border:1px solid {t['border']};border-radius:10px}}
-    QFrame#settingsFooter{{background:{t['status']};border-top:1px solid {t['border']}}}
+    QFrame#card,QFrame#settingsCard{{background:{t['surface']};border:1px solid {t['border']};border-radius:10px}}
+    QLabel#hint{{color:{t['text']};background:{t['hover']};border-radius:8px;padding:11px 14px;font-size:13px}}
+    QLabel#success{{color:{t['success']};font-weight:bold}}
+    QFrame#quietPanel{{background:{t['status']};border-radius:8px}}
+    QPushButton#danger{{background:#c3353a;color:white;border-color:#c3353a;padding:7px 14px}}
+    QPushButton#danger:hover{{background:#aa292e}}
+    QPushButton#remove,QPushButton#link{{background:transparent;border-color:transparent;color:{t['muted']};padding:4px 7px;font-size:13px}}
+    QPushButton#remove:hover,QPushButton#remove:focus,QPushButton#remove[chosen="true"]{{color:{t['danger']};background:{t['danger_bg']}}}
+    QPushButton#link{{color:{t['accent_text']}}}
+    QPushButton#link:hover{{background:{t['hover']}}}
+    QFrame#switch{{background:{t['status']};border:1px solid {t['border']};border-radius:8px}}
+    QPushButton#switchItem{{color:{t['muted']};background:transparent;border:none;padding:3px 12px;border-radius:6px}}
+    QPushButton#switchItem:checked{{background:{t['surface']};color:{t['accent_text']};font-weight:bold}}
+    QPushButton#switchItem:hover{{background:{t['hover']}}}
+    QPushButton#topic{{text-align:left;font-weight:500;padding:13px 16px;border:none;border-radius:0px;background:transparent;color:{t['ink']}}}
+    QPushButton#topic:hover,QPushButton#topic:checked{{background:{t['hover']};color:{t['accent_text']}}}
+    QFrame#settingsFooter{{background:{t['surface']};border-top:1px solid {t['border']}}}
     QPushButton,QComboBox,QLineEdit,QDateTimeEdit,QSpinBox,QDoubleSpinBox{{border:1px solid {t['input_border']};background:{t['surface']};border-radius:8px;padding:7px 11px;min-height:21px;color:{t['text']}}}
     QPushButton:hover,QComboBox:hover{{background:{t['hover']};border-color:{t['border_strong']}}}
     QPushButton:pressed{{background:{t['pressed']}}}
@@ -432,10 +470,15 @@ def theme(app: QApplication, name="sky"):
     QPushButton#chip{{background:{t['toolbar']};color:{t['accent_text']};border:none;border-radius:6px;padding:3px 8px;font-size:13px}}
     QPushButton#chip:hover{{background:{t['accent_soft']}}}
     QPushButton#chip:checked{{background:{t['accent']};color:white;font-weight:bold}}
-    QTabWidget::pane{{border:1px solid {t['border']};border-radius:8px;background:{t['canvas']};top:-1px}}
-    QTabBar::tab{{background:{t['toolbar']};color:{t['muted']};border:1px solid {t['border']};border-bottom:none;border-top-left-radius:7px;border-top-right-radius:7px;padding:6px 14px;margin-right:3px}}
-    QTabBar::tab:selected{{background:{t['canvas']};color:{t['accent_text']};font-weight:bold}}
-    QTabBar::tab:hover:!selected{{background:{t['accent_soft']};color:{t['ink']}}}
+    QPushButton#sectionTab{{background:transparent;border:none;border-radius:0;border-bottom:2px solid transparent;color:{t['muted']};padding:6px 8px;font-size:13px}}
+    QPushButton#sectionTab:checked{{border-bottom-color:{t['accent']};color:{t['accent_text']};font-weight:bold}}
+    QPushButton#sectionTab:hover{{background:{t['hover']}}}
+    QTreeWidget{{border:1px solid {t['border']};border-radius:8px;background:{t['surface']}}}
+    QTreeWidget::item{{height:32px}}
+    QTabWidget::pane{{border:none;border-top:1px solid {t['border']};background:{t['surface']}}}
+    QTabBar::tab{{background:transparent;color:{t['muted']};border-bottom:2px solid transparent;padding:9px 13px;margin-right:4px}}
+    QTabBar::tab:selected{{border-bottom-color:{t['accent']};color:{t['accent_text']};font-weight:bold}}
+    QTabBar::tab:hover:!selected{{background:{t['hover']};color:{t['ink']}}}
     QPushButton#segment{{border:none;border-radius:0;background:transparent;color:{t['muted']};padding:3px 10px;border-bottom:2px solid transparent}}
     QPushButton#segment:hover{{background:{t['hover']}}}
     QPushButton#segment:checked{{color:{t['accent_text']};font-weight:bold;border-bottom:2px solid {t['accent']}}}
@@ -463,11 +506,111 @@ def theme(app: QApplication, name="sky"):
     QTableView::indicator{{width:16px;height:16px;border-radius:4px;border:1.4px solid {t['border_strong']};background:{t['surface']}}}
     QTableView::indicator:checked{{border-color:{t['accent']};background:{t['accent']}}}
     QListWidget::item:selected{{background:{t['menu_selected']};color:{t['menu_selected_fg']}}}
-    QHeaderView::section{{background:{t['side']};color:{t['header_fg']};border:none;padding:7px;text-align:left;font-size:13px}}
+    QTableView::item{{border:none;border-bottom:1px solid {t['table_grid']};padding:3px 7px}}
+    QTableView::item:selected{{background:{t['menu_selected']};color:{t['ink']}}}
+    QHeaderView::section{{background:{t['status']};color:{t['muted']};border:none;padding:9px;text-align:left;font-size:13px}}
     QSlider::groove:horizontal{{background:{t['groove_bg']};border:0;height:4px;border-radius:2px}}
     QSlider::handle:horizontal{{background:{t['accent']};width:14px;margin:-5px 0;border-radius:7px}}
     QSlider::sub-page:horizontal{{background:{t['accent']};border-radius:2px}}
     """)
+
+
+def glyph_tile(glyph, size=36, *, danger=False):
+    t = palette()
+    tile = label()
+    tile.setFixedSize(size, size)
+    tile.setAlignment(Qt.AlignCenter)
+    bg = t["danger_bg" if danger else "hover"]
+    tile.setStyleSheet(f"background:{bg};border-radius:8px")
+    tile.setPixmap(icon(glyph, t["danger" if danger else "accent_text"]).pixmap(size-16, size-16))
+    return tile
+
+
+def badge_colors(tone):
+    t = palette()
+    bg, fg = {"ok": ("success_bg", "success"), "warn": ("note_bg", "note_fg"),
+              "danger": ("danger_bg", "danger"), "info": ("hover", "accent_text")}.get(tone, ("status", "muted"))
+    return t[bg], t[fg]
+
+
+class StatusBadge(QStyledItemDelegate):
+    """Draw only visible table cells, retaining selection, focus and accessible text."""
+    def __init__(self, table, tones):
+        super().__init__(table)
+        self.tones = tones
+
+    def paint(self, painter, option, index):
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        text, opt.text = opt.text, ""
+        opt.widget.style().drawControl(QStyle.CE_ItemViewItem, opt, painter, opt.widget)
+        bg, fg = badge_colors(self.tones.get(text))
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setFont(font(12))
+        rect = opt.rect.adjusted(6, 0, -5, 0)
+        text = painter.fontMetrics().elidedText(text, Qt.ElideRight, max(0, rect.width()-16))
+        rect.setWidth(painter.fontMetrics().horizontalAdvance(text)+16)
+        rect.setHeight(26)
+        rect.moveCenter(QPointF(rect.center().x(), opt.rect.center().y()).toPoint())
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(bg))
+        painter.drawRoundedRect(rect, 6, 6)
+        painter.setPen(QColor(fg))
+        painter.drawText(rect, Qt.AlignCenter, text)
+        painter.restore()
+
+
+def badge(text, tone="neutral"):
+    bg, fg = badge_colors(tone)
+    widget = label("●  " + text)
+    widget.setStyleSheet(f"color:{fg};background:{bg};padding:4px 9px;border-radius:6px;font-size:12px")
+    widget.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+    return widget
+
+
+def transfer_tabs(dialog, active):
+    row = layout(space=12)
+    for key, title in (("lan", "扫码传图"), ("smb", "SMB 共享传图")):
+        tab = button(title, role="sectionTab")
+        if active == key:
+            tab.setCheckable(True)
+            tab.setChecked(True)
+            tab.setAutoExclusive(True)
+        else:
+            tab.clicked.connect(lambda _=False, mode=key: dialog.switch_mode(mode))
+        row.addWidget(tab)
+    row.addStretch()
+    return row
+
+
+def metrics(captions):
+    bar, row = panel("card", False, 16, (16, 12, 16, 12))
+    values = []
+    for caption, tone in captions:
+        if values:
+            divider = QFrame()
+            divider.setFrameShape(QFrame.NoFrame)
+            divider.setFixedWidth(1)
+            divider.setStyleSheet(f"background:{palette()['border']}")
+            row.addWidget(divider)
+        col = layout(vertical=True, space=3)
+        col.addWidget(label(caption, "muted"))
+        value = label("—")
+        value.setStyleSheet(f"color:{palette()[tone]};font-size:22px;font-weight:bold")
+        col.addWidget(value)
+        values.append(value)
+        row.addLayout(col, 1)
+    return bar, values
+
+
+def table_style(table, height=44):
+    table.setAlternatingRowColors(False)
+    table.setShowGrid(False)
+    table.verticalHeader().hide()
+    table.verticalHeader().setDefaultSectionSize(height)
+    table.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+    table.horizontalHeader().setHighlightSections(False)
 
 
 def nav_separator():

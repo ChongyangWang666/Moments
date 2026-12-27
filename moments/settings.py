@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QRectF, QUrl, Signal
-from PySide6.QtGui import QPainter, QColor, QPen, QDesktopServices
+from PySide6.QtGui import QPainter, QColor, QPen, QDesktopServices, QShortcut, QKeySequence
 from PySide6.QtWidgets import (QDialog, QStackedWidget, QWidget, QGridLayout,
                                QCheckBox, QSlider, QScrollArea,
                                QSizePolicy)
@@ -60,16 +60,26 @@ def save_settings(folder, data):
 
 class ToggleCheck(QCheckBox):
     """Crisp rounded checkbox that stays sharp across light and dark themes."""
-    def __init__(self, text):
-        super().__init__(text)
+    def __init__(self, text="", parent=None):
+        super().__init__(text, parent)
         self.setCursor(Qt.PointingHandCursor)
         self.setMinimumHeight(26)
+
+    def sizeHint(self):
+        hint = super().sizeHint()
+        hint.setWidth(max(hint.width(), self.fontMetrics().horizontalAdvance(self.text()) + 30))
+        return hint
+
+    def hitButton(self, pos):
+        return self.rect().contains(pos)
 
     def paintEvent(self, event):
         t = style.palette()
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         box = QRectF(1, (self.height() - 17) / 2, 17, 17)
+        if not self.isEnabled():
+            p.setOpacity(.5)
         if self.isChecked():
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(t["accent"]))
@@ -79,6 +89,10 @@ class ToggleCheck(QCheckBox):
             p.setPen(QPen(QColor(t["border_strong"]), 1.4))
             p.setBrush(QColor(t["surface"]))
             p.drawRoundedRect(box, 4.5, 4.5)
+        if self.hasFocus():
+            p.setPen(QPen(QColor(t["accent"]), 1, Qt.DotLine))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(box.adjusted(-1, -1, 1, 1), 4, 4)
         p.setPen(QColor(t["text"]))
         p.setFont(self.font())
         text_rect = QRectF(27, 0, max(0, self.width() - 28), self.height())
@@ -90,13 +104,14 @@ class ThemeSwatch(QWidget):
     """Compact miniature window preview card for selecting a color theme."""
     clicked = Signal(str)
 
-    def __init__(self, key, selected=False):
+    def __init__(self, key, selected=False, images=()):
         super().__init__()
         self.key = key
+        self.images = images
         self.selected = selected
         self.hovered = False
         self.setCursor(Qt.PointingHandCursor)
-        self.setMinimumSize(160, 118)
+        self.setMinimumSize(160, 148)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setToolTip(f"{style.THEMES[key]['name']} — {style.THEMES[key]['desc']}")
         self.setAccessibleName(style.THEMES[key]["name"])
@@ -133,7 +148,7 @@ class ThemeSwatch(QWidget):
         p.drawRoundedRect(outer, 10, 10)
 
         # Mini app window preview
-        preview = QRectF(outer.left() + 8, outer.top() + 8, outer.width() - 16, 62)
+        preview = QRectF(outer.left() + 8, outer.top() + 8, outer.width() - 16, 94)
         p.save()
         p.setPen(QPen(QColor(t["border"]), 1.0))
         p.setBrush(QColor(t["canvas"]))
@@ -164,10 +179,15 @@ class ThemeSwatch(QWidget):
         tile_w = (cw - 2 * gap) / 3
         for idx, color in enumerate(("#6ca6c1", "#d9a97c", "#7ba68f")):
             tx = cx + idx * (tile_w + gap)
-            p.setBrush(QColor(color))
-            p.drawRoundedRect(QRectF(tx, preview.top() + 23, tile_w, 20), 3, 3)
-            p.setBrush(QColor(t["placeholder_bg"]))
-            p.drawRoundedRect(QRectF(tx, preview.top() + 47, tile_w, 10), 2.5, 2.5)
+            rect = QRectF(tx, preview.top() + 27, tile_w, min(58, tile_w))
+            if idx < len(self.images):
+                image = self.images[idx]
+                size = min(image.width(), image.height())
+                src = QRectF((image.width()-size)/2, (image.height()-size)/2, size, size)
+                p.drawImage(rect, image, src)
+            else:
+                p.setBrush(QColor(color))
+                p.drawRoundedRect(rect, 3, 3)
         p.restore()
 
         # Selection badge (placed beside the label so the mini window stays clear)
@@ -197,10 +217,11 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.folder = Path(folder)
         self.settings = normalize_settings(current)
+        self.original_theme = self.settings["theme"]
         self.initial_decode = initial_decode
         self.setWindowTitle("设置")
-        self.resize(880, 600)
-        self.setMinimumSize(680, 480)
+        self.resize(990, 680)
+        self.setMinimumSize(760, 480)
         self.swatches = {}
         self.nav_buttons = []
 
@@ -225,6 +246,7 @@ class SettingsDialog(QDialog):
             rail.addWidget(b)
             self.nav_buttons.append((b, glyph))
         rail.addStretch()
+        rail.addWidget(label(f"我的图库　{VERSION}", "tiny"))
         body.addWidget(side)
 
         # Right content stack
@@ -233,16 +255,23 @@ class SettingsDialog(QDialog):
         self.pages.addWidget(self._wrap(self._build_playback()))
         self.pages.addWidget(self._wrap(self._build_help()))
         self.pages.addWidget(self._wrap(self._build_about()))
-        body.addWidget(self.pages, 1)
+        content = layout(None, True, 0)
+        content.addWidget(self.pages, 1)
+        body.addLayout(content, 1)
 
         # Footer
         footer, fbar = panel("settingsFooter", False, 8, (18, 11, 18, 11))
         self.hint = label("更改已自动保存", "tiny")
         fbar.addWidget(self.hint, 1)
-        done = button("完成", self.accept, "check", "primary")
-        done.setDefault(True)
-        fbar.addWidget(done)
-        root.addWidget(footer)
+        fbar.addStretch()
+        self.defaults_btn = button("恢复默认", lambda: self.choose_theme("sky"), role="link")
+        self.cancel_btn = button("取消", self.reject)
+        self.done_btn = button("保存设置", self.accept, role="primary")
+        fbar.insertWidget(0, self.defaults_btn)
+        fbar.addWidget(self.cancel_btn)
+        fbar.addWidget(self.done_btn)
+        content.addWidget(footer)
+        QShortcut(QKeySequence("F1"), self, lambda: self.show_page(2))
 
         self.show_page(0)
         self._update_hint()
@@ -265,19 +294,34 @@ class SettingsDialog(QDialog):
         page = QWidget()
         col = layout(page, True, 14, (24, 22, 24, 20))
         col.addWidget(label("外观配色", "title"))
-        col.addWidget(label("选择你喜欢的界面色调，切换后立即生效并自动保存。", "muted", True))
+        col.addWidget(label("选择喜欢的配色，预览图库在不同主题下的显示效果。", "muted", True))
         grid_host = QWidget()
         grid = QGridLayout(grid_host)
         grid.setContentsMargins(0, 4, 0, 0)
         grid.setSpacing(12)
+        grid_view = getattr(self.parent(), "grid", None)
+        images = []
+        if grid_view:
+            for item in grid_view.data[:24]:
+                image = grid_view.cache.get(item.main.key)
+                if image is not None and not image.isNull():
+                    images.append(image)
+                if len(images) == 3:
+                    break
         for i, key in enumerate(style.THEME_ORDER):
-            swatch = ThemeSwatch(key, selected=(key == self.settings["theme"]))
+            swatch = ThemeSwatch(key, images=images, selected=(key == self.settings["theme"]))
             swatch.clicked.connect(self.choose_theme)
             self.swatches[key] = swatch
             grid.addWidget(swatch, i // 3, i % 3)
         col.addWidget(grid_host)
-        note = label("提示：浅色主题（晴空浅蓝、素纸米白、青岚薄荷、晨雾极简）在查看器中仍保留深色观影背景以衬托画面；深色主题会整体切换。", "tiny", True)
-        col.addWidget(note)
+        col.addWidget(style.line())
+        row = layout()
+        row.addWidget(label("当前配色", "heading"))
+        row.addStretch()
+        self.theme_name = label("", "accent")
+        row.addWidget(self.theme_name)
+        col.addLayout(row)
+        col.addWidget(label("主题应用于图库、查看器和所有对话框。", "tiny"))
         col.addStretch()
         return page
 
@@ -331,8 +375,79 @@ class SettingsDialog(QDialog):
 
     def _build_help(self):
         page = QWidget()
+        col = layout(page, True, 12, (20, 18, 20, 16))
+        head = layout()
+        head.addWidget(label("使用帮助", "title"))
+        head.addStretch()
+        head.addWidget(label("F1", "tiny"))
+        col.addLayout(head)
+        col.addWidget(label("按主题查找操作方法和常见问题。", "tiny"))
+        topics = [
+            ("all", "快速上手", [
+                ("添加照片", "点击右上角“导入”，选择本地照片与视频、手机传图或 iCloud 照片。也可以将本地文件夹拖入照片墙。"),
+                ("选择项目", "单击选中，Ctrl 多选，Shift 连选，Esc 取消。切换左侧视图会重置筛选。")]),
+            ("folder", "导入与管理来源", [
+                ("添加本地照片", "打开“导入 → 本地照片与视频”，选择电脑或外接硬盘中的文件夹。原文件保留在原处。"),
+                ("移出图库", "暂时隐藏这个来源，之后可在“管理来源 → 已移出”中恢复显示。"),
+                ("删除来源", "从列表中移除来源记录，硬盘上的照片、视频和归档历史都会保留。")]),
+            ("heart", "浏览与整理照片", [
+                ("查看", "双击打开，滚轮或左右键翻页，Ctrl + 滚轮缩放，长按或按住空格播放实况。"),
+                ("整理", "右键查看详情、校时或管理实况。选中一张照片和一个视频可手动配对。批量修改前请核对视图外选择数量。"),
+                ("移入回收站", "按 Delete 后核对路径，查看器内 Enter 确认，Esc 取消。")]),
+            ("archive", "归档与备份", [
+                ("归档中心", "选择独立的归档目标，重新核对后查看未归档、部分保存、已校验及待复核项目。"),
+                ("复制与校验", "照片墙默认使用选中项目，无选择时使用当前筛选结果。预览后确认才复制，日期未知和实况缺件默认暂缓。"),
+                ("增量起点", "首次或旧起点不可靠时，清除筛选后执行一次完整的预览全部。全部成功且回扫完成后才更新起点。")]),
+            ("phone", "手机无线传图", [
+                ("扫码传图", "电脑和手机连接同一可信网络，打开“导入 → 手机传图”，用手机扫码上传。"),
+                ("SMB 共享", "开启临时共享后在 iPhone 的“文件”中连接服务器。结束时请停止接收并确认临时共享已清理。")]),
+            ("cloud", "iCloud 照片下载", []),
+            ("options", "快捷键一览", [
+                ("图库", "F1 帮助　 F5 刷新　 Ctrl+F 搜索　 Ctrl+O 选择文件夹　 Ctrl+, 设置"),
+                ("选择", "Ctrl+A 全选当前范围或取消全选　 Esc 取消选择"),
+                ("查看器", "F 收藏　 F11 全屏　 空格 播放实况　 Delete 删除确认　 Esc 返回")]),
+            ("help", "常见问题", [
+                ("来源离线", "先接回硬盘，再按 F5 刷新。目录被移动时，在管理来源中选择“重新定位”。"),
+                ("文件缺失", "来源在线且所有副本均消失时，可在“缺失文件”中查看。离线不等于丢失。")])]
+        card, stack = panel("card", True, 0)
+        self.topics = []
+        for i, (glyph, name, paragraphs) in enumerate(topics):
+            if i:
+                stack.addWidget(style.line())
+            row = button("  " + name, lambda idx=i: self.toggle_topic(idx), glyph, "topic")
+            row.setCheckable(True)
+            arrow = label()
+            inside = layout(row, False, 0, (0, 0, 16, 0))
+            inside.addStretch()
+            inside.addWidget(arrow)
+            arrow.setAttribute(Qt.WA_TransparentForMouseEvents)
+            stack.addWidget(row)
+            if paragraphs:
+                detail = QWidget()
+                body = layout(detail, True, 10, (48, 12, 18, 16))
+                for title, desc in paragraphs:
+                    body.addWidget(label(title + "　" + desc, "", True))
+            else:
+                detail = self._icloud_help()
+            stack.addWidget(detail)
+            self.topics.append((row, detail, arrow))
+        col.addWidget(card)
+        col.addStretch()
+        self.toggle_topic(1)
+        return page
+
+    def toggle_topic(self, idx):
+        previous = getattr(self, "active_topic", -1)
+        self.active_topic = -1 if previous == idx else idx
+        for i, (row, detail, arrow) in enumerate(self.topics):
+            active = i == self.active_topic
+            row.setChecked(active)
+            detail.setVisible(active)
+            arrow.setPixmap(icon("up" if active else "down", style.MUTED).pixmap(16, 16))
+
+    def _icloud_help(self):
+        page = QWidget()
         col = layout(page, True, 14, (24, 22, 24, 20))
-        col.addWidget(label("使用帮助", "title"))
         col.addWidget(label(
             "本软件不收取 Apple 账户密码。如需从 iCloud 获取照片与视频，可根据需求选择以下三种官方方式，再配合本软件整理、查重与按年月归档。",
             "muted", True,
@@ -340,25 +455,11 @@ class SettingsDialog(QDialog):
 
         # Compact side-by-side comparison table
         cmp_card, cmp_box = self._section_card("三种方式快速对比")
-        tbl = QGridLayout()
-        tbl.setContentsMargins(0, 4, 0, 0)
-        tbl.setHorizontalSpacing(10)
-        tbl.setVerticalSpacing(8)
-        headers = ("方式", "适用场景", "数量与等待", "画质与实况", "配合本软件")
-        for c, text in enumerate(headers):
-            tbl.addWidget(label(text, "accent"), 0, c)
-        rows = (
-            ("privacy.apple.com", "整库兜底备份", "无上限 · 约 3–7 天", "原片 · 成对实况", "解压添加来源"),
-            ("iCloud.com 原片", "局部补漏/缺件", "≤ 1,000 项 · 即时", "原片 · 成对实况", "添加手动批次"),
-            ("Windows 版 iCloud", "先盘点后下载", "占位可见 · 按需下", "偶见单文件缺件", "接入同步目录"),
-        )
-        for r, vals in enumerate(rows, start=1):
-            for c, text in enumerate(vals):
-                item = label(text, "muted" if c > 0 else "", False)
-                tbl.addWidget(item, r, c)
-        for c, stretch in ((0, 19), (1, 14), (2, 19), (3, 16), (4, 14)):
-            tbl.setColumnStretch(c, stretch)
-        cmp_box.addLayout(tbl)
+        for method, text in (
+            ("Apple 数据与隐私", "导出整个图库，收到下载链接后解压并添加为本地来源。"),
+            ("iCloud.com", "少量补漏，选择未修改的原片，下载后解压。"),
+            ("Windows 版 iCloud", "先盘点同步目录，分批下载到本地后复查。")):
+            cmp_box.addWidget(label(method + "　" + text, "", True))
         col.addWidget(cmp_card)
 
         # Method 1: privacy.apple.com
@@ -371,7 +472,7 @@ class SettingsDialog(QDialog):
             "2. 可自选分卷大小（如 1 GB / 5 GB / 10 GB / 25 GB），不受网页版 1,000 项限制。\n"
             "3. 苹果后台打包通常需 3–7 天（大图库可能更久），收到邮件后请在 14 天内完成下载，逾期链接会失效。\n"
             "4. 导出保留原始格式（HEIC / JPG / RAW / MOV / MP4）、EXIF/GPS 元数据及实况配对；以原片为主，不完整还原复杂相册结构或修图成片。\n"
-            "5. 配合本软件：全部解压后通过“添加文件夹”或拖入窗口建立索引，即可自动查重、查实况缺件并按年月归档。",
+            "5. 配合本软件：全部解压后通过“本地照片与视频”或拖入窗口建立索引，即可自动查重、查实况缺件并按年月归档。",
             "muted", True,
         ))
         r1 = layout(space=8)
@@ -471,11 +572,25 @@ class SettingsDialog(QDialog):
         return page
 
     def show_page(self, index):
+        self.theme_name.setText(style.palette(self.settings["theme"])["name"])
         self.pages.setCurrentIndex(index)
+        theme_pending = self.settings["theme"] != self.original_theme
+        self.defaults_btn.setVisible(index == 0)
+        self.cancel_btn.setVisible(index == 0 or theme_pending)
+        self.hint.setVisible(index == 1)
+        self.done_btn.setText("保存设置" if index == 0 or theme_pending else "关闭")
+        self.done_btn.setObjectName("primary" if index == 0 or theme_pending else "")
+        self.done_btn.style().unpolish(self.done_btn)
+        self.done_btn.style().polish(self.done_btn)
         for i, (b, glyph) in enumerate(self.nav_buttons):
             active = i == index
             b.setChecked(active)
             b.setIcon(icon(glyph, style.palette()["nav_active_fg"] if active else style.MUTED))
+
+    def reject(self):
+        if self.settings["theme"] != self.original_theme:
+            self.choose_theme(self.original_theme)
+        super().reject()
 
     def _update_hint(self):
         needs_restart = self.settings["decode"] != self.initial_decode
