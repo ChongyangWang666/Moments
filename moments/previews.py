@@ -1,10 +1,11 @@
 """Decode viewer images off the UI thread and keep a small, bounded working set."""
-from collections import OrderedDict
+import threading
+from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PIL import Image,ImageOps
-from PySide6.QtCore import QObject,Qt,Signal,Slot
+from PySide6.QtCore import QObject,Qt,Signal,Slot,QThread
 from PySide6.QtGui import QImage,QImageReader
 
 from . import media
@@ -125,3 +126,58 @@ class PhotoLoader(QObject):
         self.cache.clear()
         self.used=0
         self.jobs.clear()
+
+
+class ThumbLoader(QThread):
+    """Decodes thumbnails to QImage off the UI thread; QPixmap conversion stays on main thread."""
+    decoded = Signal(object, QImage)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        self._queue: deque[tuple[object, Path]] = deque()
+        self._queued_keys: set[object] = set()
+        self._stop = False
+
+    def request(self, key: object, path: Path):
+        with self._cond:
+            if self._stop or key in self._queued_keys:
+                return
+            if len(self._queue) >= 120:
+                old_key, _ = self._queue.popleft()
+                self._queued_keys.discard(old_key)
+            self._queue.append((key, path))
+            self._queued_keys.add(key)
+            self._cond.notify()
+
+    def clear_pending(self):
+        with self._cond:
+            self._queue.clear()
+            self._queued_keys.clear()
+
+    def stop(self):
+        with self._cond:
+            self._stop = True
+            self._queue.clear()
+            self._queued_keys.clear()
+            self._cond.notify_all()
+        if self.isRunning():
+            self.wait()
+
+    def run(self):
+        while True:
+            with self._cond:
+                while not self._queue and not self._stop:
+                    self._cond.wait(timeout=0.5)
+                if self._stop:
+                    return
+                key, path = self._queue.popleft()
+                self._queued_keys.discard(key)
+            try:
+                if path.is_file():
+                    img = QImage(str(path))
+                    if not img.isNull():
+                        self.decoded.emit(key, img)
+            except OSError:
+                continue

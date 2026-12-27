@@ -1,11 +1,10 @@
 """Archive Center view: four-state target status + three-layer batch history."""
 from __future__ import annotations
 
-from collections import deque
 from pathlib import Path
 import threading
 
-from PySide6.QtCore import Qt, QAbstractTableModel, QModelIndex, QSize, QThread, QTimer, Signal
+from PySide6.QtCore import Qt, QAbstractTableModel, QModelIndex, QSize, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QIcon, QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QFileDialog, QHeaderView, QLineEdit, QMenu, QMessageBox,
@@ -15,6 +14,7 @@ from PySide6.QtWidgets import (
 from . import archive, archive_history as ahist, archive_status as astat, media, style
 from .dialogs import ArchiveDialog, Task, progress, reveal, warn
 from .style import FilterBox, button, icon, label, layout, panel
+from .previews import ThumbLoader
 from .timeline import cache_name
 
 
@@ -71,28 +71,6 @@ class PathElideDelegate(QStyledItemDelegate):
             option.textElideMode = Qt.ElideNone
 
 
-def _status_icon(status: str) -> QIcon:
-    t = style.palette()
-    if status == astat.STATUS_VERIFIED:
-        return icon("check", t["accent_text"])
-    if status == astat.STATUS_PARTIAL:
-        return icon("issue", t["note_fg"])
-    if status == astat.STATUS_UNARCHIVED:
-        return icon("clock", t["muted"])
-    return icon("missing", "#c04848" if not t["dark"] else "#ff9a9a")
-
-
-def _status_color(status: str) -> QColor:
-    t = style.palette()
-    if status == astat.STATUS_VERIFIED:
-        return QColor(t["accent_text"])
-    if status == astat.STATUS_PARTIAL:
-        return QColor(t["note_fg"])
-    if status == astat.STATUS_REVIEW:
-        return QColor("#c04848" if not t["dark"] else "#ff9a9a")
-    return QColor(t["muted"])
-
-
 def _row_action_label(row: dict) -> str:
     st = row["status"]
     if st == astat.STATUS_VERIFIED:
@@ -102,62 +80,6 @@ def _row_action_label(row: dict) -> str:
     if st == astat.STATUS_UNARCHIVED:
         return "预览归档"
     return "查看差异"
-
-
-class _ThumbLoader(QThread):
-    """Decodes thumbnails to QImage off the UI thread; QPixmap conversion stays on main thread."""
-    decoded = Signal(object, QImage)
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._lock = threading.Lock()
-        self._cond = threading.Condition(self._lock)
-        self._queue: deque[tuple[object, Path]] = deque()
-        self._queued_keys: set[object] = set()
-        self._stop = False
-
-    def request(self, key: object, path: Path):
-        with self._cond:
-            if self._stop or key in self._queued_keys:
-                return
-            if len(self._queue) >= 120:
-                old_key, _ = self._queue.popleft()
-                self._queued_keys.discard(old_key)
-            self._queue.append((key, path))
-            self._queued_keys.add(key)
-            self._cond.notify()
-
-    def clear_pending(self):
-        with self._cond:
-            self._queue.clear()
-            self._queued_keys.clear()
-
-    def stop(self):
-        with self._cond:
-            self._stop = True
-            self._queue.clear()
-            self._queued_keys.clear()
-            self._cond.notify_all()
-        if self.isRunning():
-            self.wait()
-
-    def run(self):
-        while True:
-            with self._cond:
-                while not self._queue and not self._stop:
-                    self._cond.wait(timeout=0.5)
-                if self._stop:
-                    return
-                key, path = self._queue.popleft()
-                self._queued_keys.discard(key)
-            try:
-                if path.is_file():
-                    img = QImage(str(path))
-                    if not img.isNull():
-                        img = img.scaled(38, 30, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
-                        self.decoded.emit(key, img)
-            except OSError:
-                continue
 
 
 def _attach_search_blobs(rows: list[dict]) -> list[dict]:
@@ -170,17 +92,18 @@ def _attach_search_blobs(rows: list[dict]) -> list[dict]:
 
 class StatusTableModel(QAbstractTableModel):
     checkedChanged = Signal()
-    HEADERS = ("项目 / 拍摄时间", "目标状态", "原因或位置", "操作")
+    HEADERS = ("项目 / 拍摄时间", "归档状态", "核对结果或位置", "操作", "来源")
 
     def __init__(self, thumb_dir: Path, parent=None):
         super().__init__(parent)
         self.thumb_dir = thumb_dir
+        self.source_names = {}
         self.rows: list[dict] = []
         self.checked: set[str] = set()
         self.exec_map: dict[str, dict] = {}
         self._thumb_cache: dict[tuple, QIcon] = {}
         self._pending_row: dict[tuple, int] = {}
-        self._thumb_loader = _ThumbLoader(self)
+        self._thumb_loader = ThumbLoader(self)
         self._thumb_loader.decoded.connect(self._on_thumb_decoded)
 
     def _ensure_thumb_loader(self):
@@ -217,7 +140,8 @@ class StatusTableModel(QAbstractTableModel):
             return
         if len(self._thumb_cache) > 500:
             self._thumb_cache.clear()
-        self._thumb_cache[key] = QIcon(QPixmap.fromImage(img))
+        thumb = img.scaled(64, 64, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        self._thumb_cache[key] = QIcon(QPixmap.fromImage(thumb))
         row_idx = self._pending_row.pop(key, None)
         if row_idx is not None and 0 <= row_idx < len(self.rows):
             idx = self.index(row_idx, 0)
@@ -275,11 +199,7 @@ class StatusTableModel(QAbstractTableModel):
         if role == Qt.DecorationRole:
             if col == 0:
                 return self._thumb_for(it, index.row())
-            if col == 1:
-                return _status_icon(r["status"])
         if role == Qt.ForegroundRole:
-            if col == 1:
-                return _status_color(r["status"])
             if col == 3:
                 return QColor(style.palette()["accent_text"])
         if role == Qt.TextAlignmentRole and col == 3:
@@ -304,6 +224,8 @@ class StatusTableModel(QAbstractTableModel):
             name = Path(it.main.path).name
             stamp = it.stamp[:16] if it.stamp else "日期未知"
             return f"{name}\n{stamp}"
+        if col == 4:
+            return self.source_names.get(it.main.source, Path(it.main.path).parent.name)
         if col == 1:
             return astat.STATUS_LABELS.get(r["status"], r["status"])
         if col == 2:
@@ -318,7 +240,7 @@ class StatusTableModel(QAbstractTableModel):
 
 
 class BatchListModel(QAbstractTableModel):
-    HEADERS = ("开始时间", "入口", "目标", "状态", "六类统计", "新写入")
+    HEADERS = ("开始时间", "入口", "目标", "状态", "执行结果", "新写入")
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -469,22 +391,31 @@ class ArchiveCenter(QWidget):
         head.addWidget(label("归档中心", "title"), 1)
         self.target_box = FilterBox()
         self.target_box.setMinimumWidth(180)
-        self.target_box.setMaximumWidth(280)
         self.target_box.activated.connect(self._on_target_combo)
-        head.addWidget(self.target_box)
-        self.pick_target_btn = button("选择目录", self.choose_target, "folder", tip="添加或切换独立归档目标目录")
-        head.addWidget(self.pick_target_btn)
-        self.recheck_btn = button("重新核对", self.start_recheck, "refresh", "primary", "在后台逐件核对源与目标当前 SHA-256")
-        head.addWidget(self.recheck_btn)
+        switch, choices = panel("switch", False, 2, (3, 3, 3, 3))
+        self.page_buttons = []
+        for index, title in enumerate(("当前状态", "批次记录")):
+            btn = button(title, lambda i=index: self.tabs.setCurrentIndex(i), role="switchItem")
+            btn.setCheckable(True)
+            btn.setAutoExclusive(True)
+            btn.setChecked(index == 0)
+            choices.addWidget(btn)
+            self.page_buttons.append(btn)
+        head.addWidget(switch)
         root.addLayout(head)
-
-        # Shared target status line
-        tbar, trow = panel("toolbar", False, 10, (12, 6, 12, 6))
+        tbar, trow = panel("card", False, 10, (14, 8, 12, 8))
         self.target_state_icon = label()
         trow.addWidget(self.target_state_icon)
+        directory = layout(vertical=True, space=3)
+        directory.addWidget(self.target_box)
         self.target_state_lbl = label("请选择归档目录", "muted")
         self.target_state_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        trow.addWidget(self.target_state_lbl, 1)
+        directory.addWidget(self.target_state_lbl)
+        trow.addLayout(directory, 1)
+        self.pick_target_btn = button("更换目标", self.choose_target, "folder", "flat", "添加或切换独立归档目标目录")
+        trow.addWidget(self.pick_target_btn)
+        self.recheck_btn = button("重新核对", self.start_recheck, "refresh", tip="在后台逐件核对源与目标当前 SHA-256")
+        trow.addWidget(self.recheck_btn)
         self.confirm_id_btn = button("重新确认目标", self.confirm_identity, "check", "primary")
         self.confirm_id_btn.hide()
         trow.addWidget(self.confirm_id_btn)
@@ -504,6 +435,8 @@ class ArchiveCenter(QWidget):
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_status_tab(), "当前状态")
         self.tabs.addTab(self._build_history_tab(), "批次记录")
+        self.tabs.tabBar().hide()
+        self.tabs.currentChanged.connect(lambda i: self.page_buttons[i].setChecked(True))
         self.tabs.currentChanged.connect(self._on_tab_changed)
         root.addWidget(self.tabs, 1)
 
@@ -521,7 +454,7 @@ class ArchiveCenter(QWidget):
             (astat.STATUS_VERIFIED, "已校验"),
             (astat.STATUS_REVIEW, "待复核"),
         ):
-            b = button(f"{lbl} 0", lambda k=key: self._set_status_filter(k), role="chip")
+            b = button(f"{lbl} 0", lambda k=key: self._set_status_filter(k), role="sectionTab")
             b.setCheckable(True)
             b.setChecked(key == "")
             self.count_btns[key] = b
@@ -529,7 +462,6 @@ class ArchiveCenter(QWidget):
         counts_row.addStretch()
         self.open_logs_btn = button("查看归档清单", self.open_logs, "folder", "flat")
         counts_row.addWidget(self.open_logs_btn)
-        col.addLayout(counts_row)
 
         # Filters row
         frow = layout(space=8)
@@ -550,9 +482,7 @@ class ArchiveCenter(QWidget):
         self.since_btn = button("上次归档后新增", self._toggle_since_last, "clock", "filterToggle",
                                 "按持久导入序号筛选自上次完整归档后的新增项目")
         self.since_btn.setCheckable(True)
-        frow.addWidget(self.since_btn)
 
-        frow.addStretch()
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText("搜索文件名")
         self.search_edit.setClearButtonEnabled(True)
@@ -562,8 +492,10 @@ class ArchiveCenter(QWidget):
         self._search_timer.setSingleShot(True)
         self._search_timer.timeout.connect(lambda: self._apply_status_filters(clear_checked=False))
         self.search_edit.textChanged.connect(self._queue_search)
-        frow.addWidget(self.search_edit)
+        frow.addWidget(self.search_edit, 1)
+        frow.addWidget(self.since_btn)
         col.addLayout(frow)
+        col.addLayout(counts_row)
 
         # Conditional banner
         self.banner, brow = panel("settingsCard", False, 8, (12, 8, 12, 8))
@@ -583,8 +515,8 @@ class ArchiveCenter(QWidget):
         self.status_table.setAlternatingRowColors(True)
         self.status_table.setShowGrid(False)
         self.status_table.verticalHeader().hide()
-        self.status_table.verticalHeader().setDefaultSectionSize(46)
-        self.status_table.setIconSize(QSize(38, 30))
+        style.table_style(self.status_table, 54)
+        self.status_table.setIconSize(QSize(44, 40))
         self.status_table.setWordWrap(False)
         self.status_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.status_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -595,7 +527,14 @@ class ArchiveCenter(QWidget):
         QShortcut(QKeySequence.Copy, self.status_table, activated=self._copy_status_selected_path, context=Qt.WidgetWithChildrenShortcut)
         hdr = self.status_table.horizontalHeader()
         hdr.setSectionResizeMode(0, QHeaderView.Interactive)
-        self.status_table.setColumnWidth(0, 260)
+        self.status_table.setColumnWidth(0, 235)
+        self.status_table.setColumnWidth(4, 135)
+        hdr.moveSection(4, 1)
+        self.status_table.setItemDelegateForColumn(1, style.StatusBadge(self.status_table, {
+            astat.STATUS_LABELS[astat.STATUS_VERIFIED]: "ok",
+            astat.STATUS_LABELS[astat.STATUS_PARTIAL]: "warn",
+            astat.STATUS_LABELS[astat.STATUS_UNARCHIVED]: "info",
+        }))
         self.status_table.setColumnWidth(1, 108)
         hdr.setSectionResizeMode(2, QHeaderView.Stretch)
         self.status_table.setColumnWidth(3, 96)
@@ -651,15 +590,19 @@ class ArchiveCenter(QWidget):
         self.batch_table.setAlternatingRowColors(True)
         self.batch_table.setShowGrid(False)
         self.batch_table.verticalHeader().hide()
-        self.batch_table.verticalHeader().setDefaultSectionSize(32)
+        style.table_style(self.batch_table, 42)
         self.batch_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.batch_table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.batch_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         bhdr = self.batch_table.horizontalHeader()
-        self.batch_table.setColumnWidth(0, 152)
+        self.batch_table.setColumnWidth(0, 180)
         self.batch_table.setColumnWidth(1, 96)
         self.batch_table.setColumnWidth(2, 130)
-        self.batch_table.setColumnWidth(3, 84)
+        self.batch_table.setColumnWidth(3, 106)
+        self.batch_table.setItemDelegateForColumn(3, style.StatusBadge(self.batch_table, {
+            "已完成": "ok", "已中断": "warn", "失败": "danger", "有失败": "warn"
+        }))
+        bhdr.moveSection(3, 5)
         bhdr.setSectionResizeMode(4, QHeaderView.Stretch)
         self.batch_table.setColumnWidth(5, 150)
         self.batch_table.selectionModel().currentRowChanged.connect(self._on_batch_selected)
@@ -696,7 +639,7 @@ class ArchiveCenter(QWidget):
         self.detail_table.setAlternatingRowColors(True)
         self.detail_table.setShowGrid(False)
         self.detail_table.verticalHeader().hide()
-        self.detail_table.verticalHeader().setDefaultSectionSize(28)
+        style.table_style(self.detail_table, 38)
         self.detail_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.detail_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.detail_table.setMinimumHeight(76)
@@ -767,7 +710,13 @@ class ArchiveCenter(QWidget):
             self._load_current_snapshot_async()
             self.reload_batches()
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "status_table"):
+            self.status_table.setColumnHidden(4, self.width() < 855)
+
     def refresh_if_idle(self):
+        self._reload_sources()
         if self.current_target_id and not self.check_job and not self.copying:
             self._load_current_snapshot_async()
 
@@ -786,7 +735,7 @@ class ArchiveCenter(QWidget):
         chosen_idx = 0
         for t in targets:
             state = " · 需确认" if not t["confirmed"] else (" · 离线" if t["last_status"] == "offline" else "")
-            display = f"{t['label'] or Path(t['root']).name}{state}"
+            display = f"{t['root']}{state}"
             self.target_box.addItem(display, t["id"])
             self.target_box.setItemData(self.target_box.count() - 1, t["root"], Qt.ToolTipRole)
             if select_path and Path(t["root"]).resolve() == Path(select_path).resolve():
@@ -824,7 +773,9 @@ class ArchiveCenter(QWidget):
         self.source_box.blockSignals(True)
         self.source_box.clear()
         self.source_box.addItem("全部普通来源", 0)
+        self.status_model.source_names.clear()
         for s in self.catalog.sources():
+            self.status_model.source_names[s["id"]] = Path(s["root"]).name or s["root"]
             if s.get("archive"):
                 continue
             tag = " · 离线" if s["status"] == "离线" else ""
@@ -1620,15 +1571,17 @@ class ArchiveCenter(QWidget):
         if not batch.get("manifest_exists"):
             hints.append("打开清单禁用：CSV 清单文件已不在原位（数据库记录仍完整可读）")
         self.btn_retry_failed.setEnabled(batch["failed_count"] > 0 and target_exists and not self.copying)
-        if batch["failed_count"] == 0:
-            hints.append("仅重试失败项禁用：无失败项")
+        self.btn_retry_failed.setVisible(batch["failed_count"] > 0)
         self.btn_resume.setEnabled(batch["unexecuted_count"] > 0 and target_exists and not self.copying)
-        if batch["unexecuted_count"] == 0:
-            hints.append("继续未完成禁用：无未执行项")
+        self.btn_resume.setVisible(batch["unexecuted_count"] > 0)
         self.btn_pending.setEnabled(batch["pending_count"] > 0 and target_exists and not self.copying)
-        if batch["pending_count"] == 0:
-            hints.append("暂缓项预览禁用：无暂缓项")
+        self.btn_pending.setVisible(batch["pending_count"] > 0)
+        absent = [name for key, name in (("failed_count", "失败"), ("unexecuted_count", "未执行"),
+                                          ("pending_count", "暂缓")) if not batch[key]]
+        if absent:
+            hints.append("没有" + "、".join(absent) + "项目，相关操作已禁用。")
         self.detail_hint.setText("  ·  ".join(hints))
+        self.detail_hint.setVisible(bool(hints))
 
         files = ahist.list_batch_files(self.catalog, batch["batch_id"])
         display_rows = []
