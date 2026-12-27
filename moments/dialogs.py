@@ -6,13 +6,14 @@ import shutil
 import traceback
 
 from PySide6.QtCore import (Qt,QThread,Signal,QDateTime,QAbstractTableModel,QModelIndex,QUrl,QSize)
-from PySide6.QtGui import QDesktopServices,QColor
+from PySide6.QtGui import QDesktopServices,QColor,QTextOption
 from PySide6.QtWidgets import (QDialog,QProgressBar,QFileDialog,QLineEdit,QPushButton,QComboBox,
-    QTableView,QTreeWidget,QTreeWidgetItem,QAbstractItemView,QHeaderView,QCheckBox,QMessageBox,QListWidget,QListWidgetItem,
-    QDateTimeEdit,QSpinBox,QFormLayout,QLabel,QSizePolicy,QProgressDialog)
+    QTableWidget,QTableWidgetItem,QScrollArea,QButtonGroup,QWidget,QTableView,QTreeWidget,QTreeWidgetItem,QAbstractItemView,QHeaderView,QMessageBox,QListWidget,QListWidgetItem,
+    QDateTimeEdit,QSpinBox,QFormLayout,QTextEdit,QLabel,QSizePolicy,QProgressDialog)
 
 from . import media,archive,style
 from .library import Control,Stopped
+from .settings import ToggleCheck
 from .style import label,button,panel,layout,line
 
 
@@ -86,78 +87,244 @@ def run_check(parent,title,func):
     return not job.error and not job.stopped,job.result
 
 
-class SourceDialog(QDialog):
-    def __init__(self,parent,catalog):
+def source_state(record):
+    return record["status"] if record["enabled"] else "已移出"
+
+
+class ForgetDialog(QDialog):
+    def __init__(self, parent, records):
         super().__init__(parent)
-        self.setWindowTitle("管理来源")
-        self.catalog=catalog
-        self.dirty=False
-        self.resize(760,490)
-        col=layout(self,True,13,(24,22,24,20))
-        title=layout()
-        title.addWidget(label("照片来源","title"))
-        title.addStretch()
-        title.addWidget(button("添加文件夹",self.add,"plus","primary","添加本地、外接盘或已下载的 iCloud 文件夹"))
+        self.setWindowTitle("删除来源")
+        self.setMinimumWidth(490)
+        col = layout(self, True, 16, (24, 22, 24, 14))
+        title = layout()
+        title.addWidget(style.glyph_tile("trash", 42, danger=True))
+        count = "此" if len(records) == 1 else f" {len(records)} 个"
+        title.addWidget(label(f"删除{count}来源记录？", "heading"), 1)
         col.addLayout(title)
-        self.sources=QListWidget()
-        self.sources.currentRowChanged.connect(self.status)
-        col.addWidget(self.sources,1)
-        self.desc=label("","muted",True)
-        col.addWidget(self.desc)
-        row=layout()
-        self.edit=button("重新定位",self.relocate)
-        self.exclude=button("排除子目录",self.ignore)
-        self.reset=button("取消排除",self.clear)
-        self.hide_btn=button("移出图库",self.toggle,tip="更改图库显示状态，保留原文件")
-        for b in (self.edit,self.exclude,self.reset,self.hide_btn):
-            row.addWidget(b)
-        row.addStretch()
-        col.addLayout(row)
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        block, items = panel("quietPanel", True, 6, (14, 12, 14, 12))
+        for r in records:
+            items.addWidget(label(f"{Path(r['root']).name or r['root']}　 ·　{source_state(r)}　 ·　{r['n']:,} 个文件", "", True))
+            path = QTextEdit()
+            path.setReadOnly(True)
+            path.setFocusPolicy(Qt.ClickFocus)
+            path.ensurePolished()
+            path.setFrameShape(QTextEdit.NoFrame)
+            path.setWordWrapMode(QTextOption.WrapAnywhere)
+            path.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            path.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            path.setStyleSheet(f"background:transparent;color:{style.MUTED};font-size:13px;border:none;padding:0")
+            path.document().setDocumentMargin(0)
+            path.setPlainText(r["root"])
+            path.document().setTextWidth(370)
+            path.setFixedHeight(int(path.document().size().height())+5)
+            path.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            items.addWidget(path)
+        area.setWidget(block)
+        area.setFixedHeight(min(260, max(78, items.sizeHint().height()+6)))
+        col.addWidget(area)
+        col.addWidget(label("仅保存在所选来源中的照片和视频将不再显示在图库中。需要时，可重新添加文件夹并重新核对归档。", "", True))
+        reassurance = layout()
+        check = label()
+        check.setPixmap(style.icon("check", style.palette()["success"]).pixmap(18, 18))
+        reassurance.addWidget(check)
+        reassurance.addWidget(label("不会删除硬盘原文件和归档历史。", "success"), 1)
+        col.addLayout(reassurance)
+        if any(r["archive"] for r in records):
+            col.addWidget(label("归档目标仍会保留。再次向该目录归档时，会重新添加来源。", "hint", True))
         col.addWidget(line())
-        bottom=layout()
+        row = layout()
+        row.addStretch()
+        cancel = button("取消", self.reject)
+        cancel.setDefault(True)
+        cancel.setFocus()
+        row.addWidget(cancel)
+        row.addWidget(button("删除来源", self.accept, role="danger"))
+        col.addLayout(row)
+
+
+class SourceDialog(QDialog):
+    def __init__(self, parent, catalog):
+        super().__init__(parent)
+        self.catalog, self.dirty = catalog, False
+        self.setWindowTitle("管理来源")
+        self.resize(1080, 730)
+        self.setMinimumSize(760, 490)
+        col = layout(self, True, 13, (22, 20, 22, 14))
+        head = layout()
+        desc = layout(None, True, 3)
+        desc.addWidget(label("管理来源", "title"))
+        desc.addWidget(label("查看和管理图库中照片与视频所在的文件夹。", "tiny"))
+        head.addLayout(desc, 1)
+        head.addWidget(button("添加照片来源", self.add, "plus", "primary"))
+        col.addLayout(head)
+        tabs = layout()
+        self.group = QButtonGroup(self)
+        for i, name in enumerate(("全部", "使用中", "已移出")):
+            b = button(name, role="segment")
+            b.setCheckable(True)
+            self.group.addButton(b, i)
+            tabs.addWidget(b)
+        self.group.button(0).setChecked(True)
+        self.group.idClicked.connect(lambda _: self.populate())
+        tabs.addStretch()
+        tabs.addWidget(label("文件数按上次扫描结果显示", "tiny"))
+        col.addLayout(tabs)
+        t = self.sources = QTableWidget(0, 7)
+        style.table_style(t, 62)
+        t.setHorizontalHeaderLabels(["", "文件夹与路径", "类型", "状态", "文件数", "上次检查", "操作"])
+        t.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        t.setSelectionBehavior(QAbstractItemView.SelectRows)
+        t.setSelectionMode(QAbstractItemView.MultiSelection)
+        for j, size in enumerate((44, 240, 86, 102, 85, 122, 122)):
+            t.setColumnWidth(j, size)
+        t.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        t.horizontalHeaderItem(4).setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.all_check = ToggleCheck(parent=t.horizontalHeader())
+        self.all_check.setAccessibleName("全选当前来源")
+        self.all_check.setGeometry(11, 6, 22, 26)
+        self.all_check.clicked.connect(lambda yes: t.selectAll() if yes else t.clearSelection())
+        t.itemSelectionChanged.connect(self.status)
+        col.addWidget(t, 1)
+        row = layout()
+        self.desc = label("", "tiny")
+        row.addWidget(self.desc)
+        self.edit = button("重新定位", self.relocate, "pin")
+        self.exclude = button("排除子目录", self.ignore, "folder")
+        self.reset = button("取消排除", self.clear)
+        self.hide_btn = button("移出图库", self.toggle)
+        self.batch = button("删除所选来源", lambda: self.forget(self.selected()), "trash", "remove")
+        for b in (self.edit, self.exclude, self.reset, self.hide_btn, self.batch):
+            row.addWidget(b)
+        row.addStretch(2)
+        col.addLayout(row)
+        col.addWidget(label("移出图库后可恢复显示。删除来源会移除来源记录，硬盘上的原文件和归档历史都会保留。", "hint", True))
+        col.addWidget(line())
+        bottom = layout()
         bottom.addStretch()
-        bottom.addWidget(button("完成并刷新",self.accept,"refresh","primary"))
+        bottom.addWidget(button("完成并刷新", self.accept, "refresh", "primary"))
         col.addLayout(bottom)
         self.populate()
 
-    def populate(self,chosen=None):
-        self.rows=self.catalog.sources(False)
-        self.sources.clear()
-        index=0
-        for i,s in enumerate(self.rows):
-            if s["id"]==chosen:
-                index=i
-            state=s["status"] if s["enabled"] else "已移出"
-            if s["archive"]:
-                state="归档  ·  "+state
-            text=f"  {state}    ·    {s['n']:,} 个文件    ·    {s['root']}"
-            row=QListWidgetItem(text)
-            row.setToolTip(s["root"])
-            row.setSizeHint(QSize(460,42))
-            self.sources.addItem(row)
-        self.sources.setCurrentRow(index)
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "sources"):
+            self.sources.setColumnHidden(5, self.width() < 925)
+            self.sources.setColumnHidden(2, self.width() < 825)
+
+    def populate(self, chosen=None):
+        t = self.sources
+        all_rows = self.catalog.sources(False)
+        groups = [all_rows, [s for s in all_rows if s["enabled"]], [s for s in all_rows if not s["enabled"]]]
+        for i, name in enumerate(("全部", "使用中", "已移出")):
+            self.group.button(i).setText(f"{name}   {len(groups[i])}")
+        t.blockSignals(True)
+        t.setRowCount(0)
+        self.rows = groups[self.group.checkedId()]
+        self.checks, self.actions = [], []
+        t.setRowCount(len(self.rows))
+        for i, r in enumerate(self.rows):
+            check = ToggleCheck()
+            check.setFixedWidth(22)
+            check.setAccessibleName("选择 " + r["root"])
+            check.clicked.connect(lambda _, k=i: t.selectRow(k))
+            self.checks.append(check)
+            holder, linebox = panel("", False, 0)
+            linebox.addWidget(check, 0, Qt.AlignCenter)
+            t.setCellWidget(i, 0, holder)
+            name, nh = panel("", False, 10, (8, 0, 4, 0))
+            nh.addWidget(style.glyph_tile("archive" if r["archive"] else "folder"))
+            text = layout(None, True, 2)
+            for val, role in ((Path(r["root"]).name or r["root"], ""), (r["root"], "tiny")):
+                lab = style.Elided(val, role)
+                if not role:
+                    lab.setFont(style.font(14, bold=True))
+                lab.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+                text.addWidget(lab)
+            nh.addLayout(text, 1)
+            entry = QTableWidgetItem()
+            entry.setToolTip(r["root"])
+            entry.setData(Qt.AccessibleTextRole, r["root"])
+            t.setItem(i, 1, entry)
+            name.setToolTip(r["root"])
+            name.setAttribute(Qt.WA_TransparentForMouseEvents)
+            t.setCellWidget(i, 1, name)
+            state = source_state(r)
+            checked = (r["checked"] or "")[:16]
+            kind = "归档" if r["archive"] else ("网络" if r["root"].startswith("\\\\") else "本地")
+            for j, val in ((2, kind), (4, f"{r['n']:,}"), (5, checked[5:] or "尚未扫描")):
+                it = QTableWidgetItem(val)
+                if j == 4:
+                    it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                it.setToolTip(checked if j == 5 else val)
+                t.setItem(i, j, it)
+            badge = style.badge(state, "ok" if state=="在线" else ("warn" if r["enabled"] else "neutral"))
+            badge.setToolTip(state)
+            host, h = panel("", False, 0, (7, 0, 0, 0))
+            h.addWidget(badge, 0, Qt.AlignLeft)
+            host.setAttribute(Qt.WA_TransparentForMouseEvents)
+            t.setCellWidget(i, 3, host)
+            b = button("删除来源", lambda record=r: self.forget([record]), "trash", "remove", "删除来源记录　" + r["root"])
+            host, h = panel("", False, 0, (4, 0, 6, 0))
+            h.addWidget(b, 0, Qt.AlignCenter)
+            t.setCellWidget(i, 6, host)
+            self.actions.append(b)
+            if r["id"] == chosen:
+                t.selectRow(i)
+        t.blockSignals(False)
         self.status()
 
+    def selected(self):
+        return [self.rows[i.row()] for i in self.sources.selectionModel().selectedRows()]
+
     def current(self):
-        i=self.sources.currentRow()
-        return self.rows[i] if 0<=i<len(self.rows) else None
+        sel = self.selected()
+        return sel[0] if len(sel)==1 else None
 
     def status(self):
-        s=self.current()
-        for b in (self.edit,self.exclude,self.reset,self.hide_btn):
-            b.setEnabled(s is not None)
-        if not s:
-            self.desc.setText("尚未选择文件夹")
+        sel = self.selected()
+        ids = {s["id"] for s in sel}
+        self.all_check.setEnabled(bool(self.rows))
+        self.all_check.setChecked(bool(sel) and len(sel)==len(self.rows))
+        for r, check, b in zip(self.rows, self.checks, self.actions):
+            on = r["id"] in ids
+            if check.isChecked() != on or b.property("chosen") != on:
+                check.setChecked(on)
+                b.setProperty("chosen", on)
+                b.setIcon(style.icon("trash", style.palette()["danger"] if on else style.MUTED))
+                b.style().unpolish(b)
+                b.style().polish(b)
+        s = self.current()
+        enabled = bool(s and s["enabled"])
+        self.edit.setVisible(enabled)
+        self.exclude.setVisible(enabled and s["status"]!="离线")
+        self.reset.setVisible(enabled and bool(json.loads(s["excluded"])))
+        self.hide_btn.setVisible(bool(s))
+        self.hide_btn.setText("移出图库" if enabled else "恢复显示")
+        self.batch.setVisible(len(sel)>1)
+        self.batch.setText(f" 删除所选来源 ({len(sel)})")
+        self.desc.setText(f"已选 {len(sel)} 个来源" if sel else ("选择来源以管理" if self.rows else "此分组暂无来源"))
+        self.desc.setToolTip("排除子目录：" + "、".join(json.loads(s["excluded"])) if s else "")
+
+    def forget(self, records):
+        if not records:
             return
-        exclusions=json.loads(s["excluded"])
-        self.hide_btn.setText("移出图库" if s["enabled"] else "恢复显示")
-        self.reset.setEnabled(bool(exclusions))
-        self.desc.setText("上次检查  "+(s["checked"] or "尚未扫描")+"    ·    排除  "+("、".join(exclusions) or "无"))
+        dlg = ForgetDialog(self, records)
+        accepted = dlg.exec()
+        dlg.deleteLater()
+        if accepted:
+            ok, _ = run_check(self, "删除来源记录", lambda ctl: self.catalog.forget_sources(records, ctl))
+            if ok:
+                self.dirty = True
+            self.populate()
 
     def add(self):
         path=QFileDialog.getExistingDirectory(self,"选择照片或视频目录")
         if path:
             try:
+                self.group.button(0).setChecked(True)
                 self.populate(self.catalog.add_source(path))
                 self.dirty=True
             except Exception as exc:
@@ -322,7 +489,7 @@ class ArchiveDialog(QDialog):
     ):
         super().__init__(parent)
         self.setWindowTitle("按年月复制归档")
-        self.resize(940, 670)
+        self.resize(980, 700)
         self.setMinimumSize(740, 560)
         self.catalog, self.items = catalog, list(items)
         self.mode = mode
@@ -343,11 +510,12 @@ class ArchiveDialog(QDialog):
         self.open_batch_requested = ""
         col = layout(self, True, 12, (22, 20, 22, 18))
         title = layout()
-        title.addWidget(label("按年月归档", "title"))
+        title.addWidget(label("归档预览", "title"))
         title.addStretch()
         self.scope_lbl = label(self._format_scope_title(len(self.items)), "accent")
         title.addWidget(self.scope_lbl)
         col.addLayout(title)
+        col.addWidget(label("按拍摄年月复制到目标文件夹，复制后逐个校验，保留原片。", "muted"))
         target = layout()
         self.dest = QLineEdit(last_path)
         self.dest.setReadOnly(True)
@@ -357,31 +525,42 @@ class ArchiveDialog(QDialog):
             if self.locked_target else "选择独立目录，完成后自动加入图库来源"
         )
         target.addWidget(self.dest, 1)
-        self.pick = button("选择位置", self.choose, "folder")
+        self.pick = button("更换目标", self.choose, "folder")
         self.pick.setEnabled(not self.locked_target)
         if self.locked_target:
             self.pick.setToolTip("重试、续做和暂缓重试已锁定原目标；如需写往其他目录，请新建普通归档预览")
         target.addWidget(self.pick)
         col.addLayout(target)
-        options = layout()
-        self.prefix = QCheckBox("文件名加拍摄时间")
-        self.unknown = QCheckBox("另存到“日期未知”")
-        self.partial = QCheckBox("允许部分归档")
+        metrics, self.metrics = style.metrics([
+            ("全部项目", "ink"), ("需复制", "accent_text"), ("已有相同文件", "success"), ("暂缓", "note_fg")
+        ])
+        col.addWidget(metrics)
+        body = layout(space=16)
+        col.addLayout(body, 1)
+        months = layout(vertical=True)
+        body.addLayout(months, 1)
+        months.addWidget(label("按月份查看", "heading"))
+        card, options = style.panel("card", True, 14, (16, 16, 16, 16))
+        body.addWidget(card)
+        options.addWidget(label("归档选项", "heading"))
+        self.prefix = ToggleCheck("文件名加拍摄时间")
+        self.unknown = ToggleCheck("另存到“日期未知”")
+        self.partial = ToggleCheck("实况缺件时仅保存已有部分")
         self.partial.setToolTip("实况缺件或配对存疑时，只复制现有部分")
-        self.group_rename = QCheckBox("确认整组另存")
+        self.group_rename = ToggleCheck("确认整组另存")
         self.group_rename.setChecked(bool(allow_group_rename))
         self.group_rename.setToolTip("目标已有匹配静图但所需短片被占用时，按新后缀整组另存，不覆盖旧文件")
         self.opts = [self.prefix, self.unknown, self.partial, self.group_rename]
         for opt in self.opts:
             options.addWidget(opt)
             opt.toggled.connect(self.invalidate)
+        options.addWidget(label("修改选项后需要重新预览。", "muted"))
         options.addStretch()
-        col.addLayout(options)
         self.dest.textChanged.connect(self.invalidate)
         self.tree = QTreeWidget()
         self.tree.setColumnCount(5)
-        self.tree.setHeaderLabels(["分组 / 操作", "源文件", "目标相对路径", "新增大小", "说明 / 冲突策略"])
-        self.tree.setAlternatingRowColors(True)
+        self.tree.setHeaderLabels(["月份 / 操作", "项目", "需复制 / 目标路径", "新增空间", "说明 / 冲突策略"])
+        self.tree.setAlternatingRowColors(False)
         self.tree.setUniformRowHeights(True)
         self.tree.setTextElideMode(Qt.ElideMiddle)
         self.tree.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -392,9 +571,9 @@ class ArchiveDialog(QDialog):
         hdr.setSectionResizeMode(2, QHeaderView.Stretch)
         hdr.setSectionResizeMode(3, QHeaderView.ResizeToContents)
         hdr.setSectionResizeMode(4, QHeaderView.Stretch)
-        col.addWidget(self.tree, 1)
+        months.addWidget(self.tree, 1)
         self.summary = label("", "heading", True)
-        col.addWidget(self.summary)
+        months.addWidget(self.summary)
         self.details = label("", "muted", True)
         col.addWidget(self.details)
         self.cursor_note = label("", "tiny", True)
@@ -442,6 +621,8 @@ class ArchiveDialog(QDialog):
 
     def invalidate(self, *_):
         self.tree.clear()
+        for v in self.metrics:
+            v.setText("—")
         self.plan = None
         self.start.setEnabled(False)
         self.check.setEnabled(bool(self.dest.text()))
@@ -595,7 +776,7 @@ class ArchiveDialog(QDialog):
                         detail_txt,
                     ])
                     row.addChild(child)
-            top.setExpanded(len(groups) <= 6)
+            top.setExpanded(len(groups) == 1 or any(e.reason for e in g["entries"]))
 
     def complete(self):
         job, self.job = self.job, None
@@ -648,6 +829,9 @@ class ArchiveDialog(QDialog):
             free = shutil.disk_usage(self.plan.root).free
         except OSError:
             free = -1
+        existing = len(self.plan.entries) - n - skipped
+        for v, count in zip(self.metrics, (len(self.plan.entries), n, existing, skipped)):
+            v.setText(f"{count:,}")
         if self.plan.empty_message:
             self.summary.setText(self.plan.empty_message)
             self.details.setText(
@@ -657,7 +841,6 @@ class ArchiveDialog(QDialog):
             self.start.setEnabled(False)
             return
         self.summary.setText(f"将复制 {n:,} 项  ·  {len(pending):,} 个文件  ·  {media.human_size(size)}")
-        existing = len(self.plan.entries) - n - skipped
         msg = f"已存在 {existing:,} 项   ·   暂缓 {skipped:,} 项   ·   "
         if rename_need:
             msg += f"需整组另存 {rename_need:,} 项（勾选“确认整组另存”后写入）   ·   "
@@ -673,7 +856,7 @@ class ArchiveDialog(QDialog):
             if self.plan.will_advance_cursor
             else "说明：本次不更新增量起点。"
         )
-        self.start.setText("关联目录" if existing and not pending else "确认复制")
+        self.start.setText("关联目录" if existing and not pending else f"确认复制 {n:,} 项")
         self.start.setEnabled(bool(pending or existing) and free >= size)
 
     def open_log(self):
