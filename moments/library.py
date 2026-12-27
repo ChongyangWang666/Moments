@@ -565,7 +565,7 @@ class Catalog:
             # Additive migration preserves 0.1 catalogs and their user edits.
             for table,fields in {
                 "icloud_roots":{"compared_target":"TEXT"},
-                "sources":{"archive":"INTEGER DEFAULT 0","volume":"TEXT DEFAULT ''"},
+                "sources":{"forgotten":"INTEGER NOT NULL DEFAULT 0","archive":"INTEGER DEFAULT 0","volume":"TEXT DEFAULT ''"},
                 "files":{"missing":"INTEGER DEFAULT 0","trashed":"INTEGER DEFAULT 0",
                          "ident":"TEXT DEFAULT ''","camera":"TEXT DEFAULT ''"}
             }.items():
@@ -589,8 +589,32 @@ class Catalog:
 
     def sources(self, active=True):
         with self.db() as db:
-            return [dict(r) for r in db.execute("SELECT s.*,(SELECT count(*) FROM files WHERE source=s.id AND trashed=0 AND missing=0) AS n FROM sources s" +
-                                               (" WHERE enabled=1" if active else ""))]
+            return [dict(r) for r in db.execute("SELECT s.*,(SELECT count(*) FROM files WHERE source=s.id AND trashed=0 AND missing=0) AS n FROM sources s WHERE forgotten=0" +
+                                               (" AND enabled=1" if active else ""))]
+
+    def forget_sources(self, records, control=None):
+        """Forget confirmed source identities atomically. Keep file IDs for annotations and history."""
+        from . import archive_status
+        expected = {r["id"]: r["root"] for r in records}
+        if not expected:
+            raise ValueError("请先选择来源")
+        ctl = control or Control()
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            ids = []
+            for sid, root in expected.items():
+                ctl.check()
+                changed = db.execute(
+                    "UPDATE sources SET enabled=0,forgotten=1 WHERE id=? AND root=? AND forgotten=0",
+                    (sid, root))
+                if changed.rowcount != 1:
+                    raise ValueError("来源已发生变化，请刷新后重新选择")
+                ids.extend(r[0] for r in db.execute("SELECT id FROM files WHERE source=?", (sid,)))
+                db.execute("DELETE FROM archive_cursors WHERE source_id=?", (sid,))
+                db.execute("DELETE FROM archive_target_status WHERE source_scope=?", (archive_status.scope_key(sid),))
+            if ids:
+                archive_status.mark_stale(db, file_ids=ids, reason="来源已删除，请重新核对")
+            ctl.check()
 
     def add_source(self, path):
         root = Path(path).resolve()
@@ -600,13 +624,15 @@ class Catalog:
             if within(root, s["root"]):
                 return s["id"]
         with self.db() as db:
-            db.execute("INSERT INTO sources(root,key) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET enabled=1",
+            db.execute("INSERT INTO sources(root,key) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET enabled=1,forgotten=0",
                        (str(root), normalized(root)))
             return db.execute("SELECT id FROM sources WHERE key=?", (normalized(root),)).fetchone()[0]
 
     def edit_source(self, sid, *, enabled=None, exclude=None, relocate=None, control=None):
         with self.db() as db:
             saved = db.execute("SELECT * FROM sources WHERE id=?", (sid,)).fetchone()
+            if not saved or saved["forgotten"]:
+                raise ValueError("来源已删除，请重新添加")
             if enabled is not None:
                 db.execute("UPDATE sources SET enabled=? WHERE id=?", (enabled, sid))
             if exclude is not None:
@@ -758,7 +784,7 @@ class Catalog:
         key=normalized(root)
         with self.db() as db:
             db.execute("""INSERT INTO sources(root,key,archive) VALUES(?,?,1)
-                ON CONFLICT(key) DO UPDATE SET enabled=1,archive=1""",(str(root),key))
+                ON CONFLICT(key) DO UPDATE SET enabled=1,forgotten=0,archive=1""",(str(root),key))
             return db.execute("SELECT id FROM sources WHERE key=?",(key,)).fetchone()[0]
 
     @staticmethod

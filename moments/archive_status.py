@@ -235,7 +235,7 @@ def check_target_safety(catalog: Catalog, path, *, require_exists: bool = False)
     if within(actual, catalog.folder):
         return dict(safe=False, online=actual.exists(), path=str(actual), reason="不能使用图库数据库所在目录")
     with catalog.db() as db:
-        sources = db.execute("SELECT root, archive FROM sources").fetchall()
+        sources = db.execute("SELECT root, archive FROM sources WHERE forgotten=0").fetchall()
         sync_roots = db.execute("SELECT root FROM icloud_roots WHERE mode='sync' AND enabled=1").fetchall()
     for sr in sync_roots:
         sroot = Path(os.path.abspath(sr["root"]))
