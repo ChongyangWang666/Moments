@@ -1,4 +1,5 @@
 from pathlib import Path
+from contextlib import ExitStack
 from tempfile import TemporaryDirectory
 from threading import Event
 import time
@@ -49,7 +50,14 @@ def run(app):
                           QPoint(),QPoint(0,units),Qt.NoButton,modifiers,Qt.NoScrollPhase,False)
         app.sendEvent(widget,event)
     try:
-        with TemporaryDirectory() as td:
+        def release_viewers():
+            for widget in app.topLevelWidgets():
+                if isinstance(widget, Viewer) and not widget.closing:
+                    widget.reject()
+            app.processEvents()
+
+        with TemporaryDirectory() as td, ExitStack() as cleanup:
+            cleanup.callback(release_viewers)
             root=Path(td)
             catalog=Catalog(root/"db")
             win=Window(catalog)
@@ -237,7 +245,10 @@ def run(app):
             dialog.show()
             shot(dialog,"confirm")
             dialog.reject()
+            viewer.activateWindow()
             v=viewer.picture.viewport()
+            wait(lambda: viewer.isActiveWindow() and viewer.full_quality and v.isVisible())
+            QTest.qWait(60)
             wheel(v,120,Qt.ControlModifier)
             assert viewer.index==0 and viewer.picture.level==1
             wheel(v,-120,Qt.ControlModifier)
@@ -252,7 +263,13 @@ def run(app):
             assert viewer.picture.horizontalScrollBar().value()!=before
             QTest.mouseRelease(v,Qt.LeftButton)
             viewer.picture.fit()
-            QTest.mousePress(v,Qt.LeftButton)
+            # Drain the preceding drag's queued motion before starting the hold.
+            point=v.rect().center()
+            QTest.mouseMove(v,point)
+            QTest.qWait(80)
+            wait(lambda: viewer.isActiveWindow() and viewer.picture.itemAt(point) is not None)
+            QTest.mousePress(v,Qt.LeftButton,pos=point)
+            assert viewer.press_timer.isActive()
             wait(lambda:viewer.holding=="mouse" and viewer.stack.currentWidget()==viewer.video)
             wheel(viewer.video,-120)
             assert viewer.index==0
